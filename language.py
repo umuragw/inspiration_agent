@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import requests
+from progress import report
 from language_setup import ROOT, MODEL
 
 LOCK = threading.Lock()
@@ -23,6 +24,7 @@ def available():
 @contextmanager
 def local_reader():
     with LOCK,requests.Session() as client:
+        report(46, "加载本地语言模型")
         client.trust_env=False
         with socket.socket() as s:
             s.bind(('127.0.0.1',0))
@@ -46,10 +48,24 @@ def local_reader():
                 body={"messages":[{"role":"system","content":PROMPT},{"role":"user","content":text}],
                       "max_tokens":1150,"temperature":0,"chat_template_kwargs":{"enable_thinking":False},
                       "response_format":{"type":"json_object"}}
-                r=client.post(addr+'/v1/chat/completions',json=body,timeout=210)
-                r.raise_for_status()
-                msg=r.json()['choices'][0]['message']['content']
-                return json.loads(msg.split('</think>')[-1].strip())
+                report(50, "本地模型正在阅读方法与创新点")
+                chunks=[]
+                with client.post(addr+'/v1/chat/completions',json={**body,'stream':True},
+                                 timeout=210,stream=True) as response:
+                    response.raise_for_status()
+                    for line in response.iter_lines(chunk_size=128):
+                        if not line.startswith(b'data:'):continue
+                        data=line[5:].strip()
+                        if data==b'[DONE]':break
+                        choices=json.loads(data).get('choices')
+                        if not choices:continue
+                        piece=choices[0]['delta'].get('content')
+                        if not piece:continue
+                        chunks.append(piece)
+                        if len(chunks)%8==1:
+                            report(52+25*len(chunks)/(len(chunks)+180),
+                                   f"归纳方法与模块作用 · 已接收 {len(chunks)} 个文本片段")
+                return json.loads(''.join(chunks).split('</think>')[-1].strip())
             yield ask
         finally:
             if proc.poll() is None:proc.terminate()

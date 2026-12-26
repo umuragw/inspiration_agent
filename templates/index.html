@@ -32,11 +32,12 @@
 <div class="local"><label><input name="deep" type="checkbox" id="deep" value="1" {% if llm %}checked{% else %}disabled{% endif %}> 本地深度分析</label><small>{% if llm %}归纳论文方法、创新点与模块作用，长文需要更长时间{% else %}未安装语言模型，使用静态分析{% endif %}</small></div>
 <div class="actions"><button class="link" id="example" type="button">试用示例</button><button class="link" type="reset">清空</button><span class="grow"></span><button class="primary" id="submit">检索参考图　→</button></div>
 </form>
+<div id="parseMeter" class="meter" hidden></div>
 <div id="message" role="status"></div>
 <div class="bar"><h2 id="heading">浏览素材</h2><span class="grow"></span>
 <select id="venue" aria-label="会议"><option value="">全部会议</option>{% for v in venues %}<option value="{{v}}">{{v|upper}}</option>{% endfor %}</select>
 </div>
-<div id="pick" hidden><button id="all">全选</button><strong id="picked"></strong><span class="grow"></span><button class="primary" disabled id="generate">生成单页 PPT　→</button></div>
+<div id="pick" hidden><button id="all">全选</button><strong id="picked"></strong><span class="grow"></span><button class="primary" disabled id="generate">生成单页 PPT　→</button><div id="buildMeter" class="meter" hidden></div></div>
 <div id="progress" role="status"></div>
 <div id="cards"></div>
 <div id="pages"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
@@ -44,6 +45,7 @@
 <dialog id="zoom"><button id="close">关闭</button><img id="big" alt="原图"></dialog>
 <section id="preview" hidden>
 <div class="bar"><button id="back">← 返回候选</button><h2>单页预览</h2><span class="grow"></span><a class="download" id="download">导出可编辑 PPTX</a></div>
+<div id="previewMeter" class="meter" hidden></div>
 <div id="sheet"></div>
 <div class="bar"><h2>模块来源</h2><small>点击缩略图查看原图。请核对模块功能和连线。</small></div>
 <div id="origins"></div><p id="unused"></p>

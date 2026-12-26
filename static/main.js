@@ -22,6 +22,46 @@ async function get(url,opts){
   if(!response.ok)throw Error(data.error||'请求失败');
   return data;
 }
+let building=false;
+async function tracked(url,opts,host,title,serial){
+  const summary=elem('div','','summary'),stage=elem('span'),number=elem('strong');
+  const bar=elem('progress');
+  stage.setAttribute('role','status');
+  bar.setAttribute('aria-label',title);bar.max=100;
+  summary.append(elem('strong',title),stage,number);
+  host.replaceChildren(summary,bar);host.hidden=false;
+  const update=(value,text)=>{
+    bar.value=value;number.textContent=value+'%';stage.textContent=text;
+  };
+  update(2,'正在提交');
+  host.scrollIntoView({block:'nearest'});
+  try{
+    const response=await fetch(url,{...opts,headers:{...opts.headers,Accept:'application/x-ndjson'}});
+    if(!response.ok)throw Error((await response.json().catch(()=>({}))).error||'请求失败，请检查文件或服务。');
+    const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending='';
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done)throw Error('处理连接中断，请重试。');
+      if(serial!==queryVersion){await reader.cancel();return;}
+      const lines=(pending+value).split('\n');
+      pending=lines.pop();
+      for(const line of lines){
+        if(!line.trim())continue;
+        const data=JSON.parse(line);
+        if(data.error)throw Error(data.error);
+        if(data.result){
+          update(100,title+'完成');
+          await new Promise(resolve=>setTimeout(resolve,320));
+          return data.result;
+        }
+        update(data.percent,data.stage);
+      }
+    }
+  }finally{
+    if(host.contains(bar))host.hidden=true;
+  }
+}
 function renderCards(rows){
   $('cards').replaceChildren();
   if(!rows.length)$('cards').append(elem('p','没有匹配结果，请补充模型名或放宽筛选条件。'));
@@ -45,16 +85,18 @@ function renderCards(rows){
 }
 async function load(isSearch=false, requestedPage=0){
   const serial=++queryVersion;
+  building=false;
+  $('parseMeter').hidden=$('buildMeter').hidden=true;
   searching=isSearch; page=requestedPage;
   selection.clear();candidates=[];ticket='';$('pick').hidden=true;$('progress').textContent='';
   $('cards').replaceChildren();$('pages').hidden=true;
   const filters={venue:$('venue').value,pattern:controls.pattern.value};
-  $('message').textContent=isSearch?'正在本机解析资料…':'';
+  $('message').textContent='';
   $('submit').disabled=true;
   try{
     const form=new FormData($('query'));
     for(const [k,v] of Object.entries(filters))form.set(k,v);
-    const data=isSearch?await get('/search',{method:'POST',body:form}):
+    const data=isSearch?await tracked('/search',{method:'POST',body:form},$('parseMeter'),'解析资料',serial):
       await get('/browse?'+new URLSearchParams({...filters,page}));
     if(serial!==queryVersion)return;
     ticket=data.ticket||'';candidates=data.rows;
@@ -83,7 +125,7 @@ $('file').onchange=()=>{
   const f=$('file').files[0];
   if(!f){selectMode();load();return;}
   if(!$('file').accept.split(',').some(ext=>f.name.toLowerCase().endsWith(ext))||f.size>24*1024*1024){
-    selectMode();++queryVersion;searching=false;$('submit').disabled=false;
+    selectMode();++queryVersion;searching=false;$('pick').hidden=$('parseMeter').hidden=true;$('submit').disabled=false;
     $('message').textContent='文件类型或大小不符，请选择 '+$('fileHint').textContent;
     $('cards').replaceChildren();$('heading').textContent='请选择有效文件';$('pages').hidden=true;
     return;
@@ -98,7 +140,7 @@ $('drop').ondrop=e=>{
 };
 $('example').onclick=()=>{
   controls.mode.value='text';selectMode();$('venue').value='';
-  $('text').value='# Swin Transformer 医学图像分割 U-Net\nclass SwinUNet(nn.Module):\n    def forward(self, x):\n        a = self.encoder(x)\n        b = self.attention(a)\n        return self.decoder(b, a)';
+  $('text').value='# Swin Transformer 医学图像分割 U-Net\nclass SwinUNet(nn.Module):\n    def __init__(self):\n        super().__init__()\n        self.encoder = nn.Sequential(PatchPartition(4), LinearEmbedding(96), SwinBlock(96))\n        self.down = PatchMerging(96, 192)\n        self.attention = nn.Sequential(SwinBlock(192), SwinBlock(192))\n        self.up = PatchExpanding(192, 96)\n        self.decoder = nn.Sequential(SwinBlock(192), LinearProjection(192, 2))\n\n    def forward(self, x):\n        skip = self.encoder(x)\n        low = self.down(skip)\n        context = self.attention(low)\n        high = self.up(context)\n        return self.decoder(torch.cat([high, skip], dim=-1))';
   load(true);
 };
 function describe(g){
@@ -122,7 +164,10 @@ $('close').onclick=()=>$('zoom').close();
 function syncPick(){
   $('picked').textContent='已选 '+selection.size+' / '+candidates.length;
   $('all').textContent=selection.size===candidates.length?'取消全选':'全选';
-  $('generate').disabled=!selection.size;
+  $('generate').disabled=building||!selection.size;
+  $('all').disabled=$('back').disabled=building;
+  $('download').setAttribute('aria-disabled',String(building));
+  for(const el of document.querySelectorAll('article button,.origin select'))el.disabled=building;
   for(const b of document.querySelectorAll('article button')){
     const on=selection.has(b.dataset.id);
     b.setAttribute('aria-pressed',on);b.closest('article').classList.toggle('chosen',on);
@@ -135,14 +180,20 @@ $('all').onclick=()=>{
 $('generate').onclick=()=>generate({});
 async function generate(overrides){
   const serial=queryVersion;
-  $('generate').disabled=true;$('progress').textContent='正在识别参考图中的模块并排版，首次识别可能需要一些时间…';
+  if(building)return;
+  building=true;syncPick();
+  $('progress').textContent='';
   const ids=[...selection];
+  const meter=$('preview').hidden?$('buildMeter'):$('previewMeter');
   try{
-    const plan=await get('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,overrides})});
-    if(serial!==queryVersion)return;
-    draw(plan);$('progress').textContent='';
-  }catch(e){if(serial===queryVersion)$($('preview').hidden?'progress':'unused').textContent=e.message;}
-  finally{syncPick();}
+    const plan=await tracked('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,overrides})},meter,'生成结构图',serial);
+    if(serial===queryVersion)draw(plan);
+  }catch(e){
+    if(serial===queryVersion){
+      const status=$($('preview').hidden?'progress':'unused');
+      status.textContent=e.message;status.scrollIntoView({block:'nearest'});
+    }
+  }finally{if(serial===queryVersion){building=false;syncPick();}}
 };
 function svgNode(tag,attrs){
   const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
@@ -151,15 +202,36 @@ function svgNode(tag,attrs){
 }
 function draw(plan){
   const svg=svgNode('svg',{viewBox:'0 0 960 540',role:'img','aria-label':'单页 PPT 预览'});
-  const marker=svgNode('marker',{id:'arrow',viewBox:'0 0 10 10',refX:10,refY:5,markerWidth:5,markerHeight:5,orient:'auto'});
-  marker.append(svgNode('path',{d:'M0,0 L10,5 L0,10 z',fill:'#405668'}));svg.append(marker);
-  for(const line of plan.lines)svg.append(svgNode('polyline',{points:line.map(p=>p.join(',')).join(' '),fill:'none',stroke:'#405668','stroke-width':1.8,'marker-end':'url(#arrow)'}));
+  function arrow(points,color='405668',width=1.8){
+    const key='arrow'+color;
+    if(!svg.querySelector('#'+key)){
+      const marker=svgNode('marker',{id:key,viewBox:'0 0 10 10',refX:10,refY:5,markerWidth:5,markerHeight:5,orient:'auto'});
+      marker.append(svgNode('path',{d:'M0,0 L10,5 L0,10 z',fill:'#'+color}));svg.append(marker);
+    }
+    svg.append(svgNode('polyline',{points:points.map(p=>p.join(',')).join(' '),fill:'none',stroke:'#'+color,'stroke-width':width,'marker-end':'url(#'+key+')'}));
+  }
+  function write(t){
+    const text=svgNode('text',{x:t.x,y:t.y,'dominant-baseline':'central','text-anchor':'middle','font-size':t.font,'font-weight':t.bold?700:400,fill:'#'+t.ink});
+    text.textContent=t.text;svg.append(text);
+  }
+  function drawBox(m,fill,height=m.h){
+    svg.append(svgNode('rect',{x:m.x,y:m.y,width:m.w,height,rx:m.rounded?Math.min(9,Math.min(m.w,height)*.16):0,fill:'#'+fill,stroke:'#'+m.stroke,'stroke-width':1.2}));
+  }
+  plan.lines.forEach((line,i)=>arrow(line,plan.skips.includes(i)?'216D68':'405668'));
+  plan.annotations.forEach(write);
   $('origins').replaceChildren();
   const chosen=Object.fromEntries(plan.nodes.map(n=>[n.name,n.key+'#'+n.box]));
   for(const m of plan.nodes){
-    svg.append(svgNode('rect',{x:m.x,y:m.y,width:m.w,height:m.h,rx:m.rounded?Math.min(m.w,m.h)/6:0,fill:'#'+m.fill,stroke:'#'+m.stroke,'stroke-width':1.35}));
-    const text=svgNode('text',{x:m.cx,y:m.cy,'dominant-baseline':'central','text-anchor':'middle','font-size':m.font,'font-weight':700,fill:'#'+m.ink});
-    text.textContent=m.name;svg.append(text);
+    drawBox(m,m.body||m.fill);
+    if(m.labels.length){
+      drawBox(m,m.fill,m.header);
+      m.labels.forEach(write);
+    }else write({text:m.name,x:m.cx,y:m.cy,font:m.font,ink:m.ink,bold:true});
+    let prev;
+    for(const layer of m.layers||[]){
+      if(prev)arrow([[m.cx,prev.y+prev.h],[m.cx,layer.y]],'405668',1.25);
+      drawBox(layer,layer.fill);layer.labels.forEach(write);prev=layer;
+    }
     const row=candidates.find(c=>c.id===m.key);
     const box=elem('div','','origin'),pic=elem('canvas'),photo=new Image(),desc=elem('div');
     const [x,y,r,b]=m.bounds;pic.width=r-x;pic.height=b-y;pic.onclick=()=>zoom(m.key);
@@ -181,6 +253,11 @@ function draw(plan){
       await generate(next);change.value=chosen[m.name];change.disabled=false;
     };
     desc.append(change);
+    for(const layer of m.layers||[]){
+      const source=candidates.find(c=>c.id===layer.key);
+      const detail=elem('button',layer.label+' → '+layer.name+' · 图 '+([...selection].indexOf(layer.key)+1)+' #'+layer.box+(layer.weak?'（请核对）':''),'link');
+      detail.title=source.title;detail.onclick=()=>zoom(layer.key);desc.append(detail,elem('br'));
+    }
     if(m.weak)desc.append(elem('small','名称相似度低，请核对'));
     box.append(pic,desc);$('origins').append(box);
   }

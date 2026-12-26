@@ -9,6 +9,7 @@ from PIL import Image
 from analysis_model import Search
 from retrieval import retrieve, pictures
 from slides import register
+from progress import report, tracked
 import language
 from library_tools import ROOT, INDEX, IMAGES
 from word_reader import read_word
@@ -95,7 +96,12 @@ def read_file(upload, mode):
     if ext == ".pdf":
         try:
             pdf = PdfReader(upload.stream)
-            text = "\n".join(p.extract_text() or "" for p in pdf.pages)
+            pages = []
+            total = len(pdf.pages)
+            for i, page in enumerate(pdf.pages, 1):
+                pages.append(page.extract_text() or "")
+                report(5 + 12*i/total, f"提取 PDF 正文 · {i}/{total} 页")
+            text = "\n".join(pages)
         except Exception as exc:
             raise ValueError("PDF 无法解析，请检查是否加密或损坏。") from exc
         if not text.strip():
@@ -108,7 +114,9 @@ def read_file(upload, mode):
 
 
 @app.post("/search")
+@tracked
 def search():
+    report(5, "读取资料")
     try:
         text = request.form.get("text", "").strip()
         deep = request.form.get("deep") == "1"
@@ -131,8 +139,10 @@ def search():
             raise ValueError("请选择有效的检索方式。")
         if not source:
             raise ValueError("请粘贴文本或提供有可读内容的文件。")
+        report(18, "定位文档插图" if mode=="document" else "整理输入文本")
         refs = pictures(upload) if mode=="document" else []
         graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep)
+        report(97, "整理候选图与推荐理由")
         ticket = remember(graph,rows)
         return jsonify(graph=graph, rows=rows, ticket=ticket)
     except (ValueError, RecursionError) as exc:

@@ -9,6 +9,8 @@ import logging
 import numpy as np
 from PIL import Image
 
+from progress import report
+from diagram import code_details
 import language
 import semantic
 import vision
@@ -44,6 +46,7 @@ def pictures(upload):
             import pypdfium2 as pdfium
             with pdfium.PdfDocument(stream) as pdf:
                 for i in range(len(pdf)):
+                    report(18 + 9*i/len(pdf), f"扫描插图 · {i+1}/{len(pdf)} 页")
                     with closing(pdf[i]) as page:
                         with closing(page.get_textpage()) as tp:
                             raw=tp.get_text_range()
@@ -86,6 +89,7 @@ def pick_evidence(source):
                                 'the components of the framework and the data flow between stages'])
         # Every paragraph contributes to the choice of evidence, even beyond page 24.
         for start in range(0,len(chunks),64):
+            report(28 + 10*start/len(chunks), f"筛选方法与创新证据 · {start}/{len(chunks)} 段")
             batch=chunks[start:start+64]
             vec=semantic.embed([piece for c in batch for piece in (c[:405],c[405:])])
             for i,value in enumerate((vec@prompts.T).reshape(len(batch),-1).max(axis=1)):
@@ -116,15 +120,21 @@ def code_roles(source):
 
 
 def extract(source,deep):
+    report(28, "筛选全文证据")
     evidence=pick_evidence(source)
+    report(39, "识别模块与数据依赖")
     graph=analyze(source)
+    if graph['nodes'] and 'forward' in source:
+        graph['code']=code_details(source,graph['nodes'])
     mapped=code_roles(source) if 'self.' in source else {}
     obj={}
     if deep and language.available():
         try:
+            report(43, "准备本地深度分析")
             obj=language.read(evidence+'\n'+' '.join(graph['nodes']))
         except Exception as exc:
             LOG.warning("Local reader unavailable (%s)",type(exc).__name__)
+    report(79, "核对模块名称与功能")
     functions={}
     modules=obj.get('modules',[])
     for m in modules if isinstance(modules,list) else []:
@@ -161,11 +171,13 @@ def retrieve(searcher,source,pattern,venue,refs,deep):
     functions=' '.join(graph['functions'].values())
     focus=' '.join([graph['task'],graph['innovation'],graph['method'],functions])
     phrases=[s for s in [evidence[:500],focus[:530],functions[:400],graph['method']] if s.strip()]
+    report(82, "匹配论文语义与视觉布局")
     sem=semantic.compare(phrases)
     visual=vision.similarity(refs)
     _,_,info=vision.load()
     graph.update(illustrations=len(refs),semantic=bool(sem))
     q=' '.join([evidence[:850],focus,evidence])
+    report(89, "比较网络拓扑与图中文字")
     pool=searcher.search(q,graph,venue,pattern,limit=200,floor=0)
     lexical={r['id']:r for r in pool}
     names=terms(q[:2600]) & set(GROUPS)

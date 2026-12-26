@@ -1,7 +1,8 @@
 """Compose a one-page editable presentation from identified reference regions only."""
 from collections import OrderedDict
 from io import BytesIO
-import math
+from diagram import place
+from progress import report, tracked
 import re
 import secrets
 import threading
@@ -90,64 +91,25 @@ def choose(graph,parts):
     for i in sorted(range(len(names)),key=lambda k:-matrix[k].max()):
         j=max((j for j in range(len(parts)) if j not in used),key=lambda j:matrix[i,j])
         used.add(j)
-        mapped[targets[i]]=dict(parts[j],name=targets[i],weak=bool(matrix[i,j]<.42))
-    return [mapped[n] for n in targets]
+        mapped[i]=dict(parts[j],name=targets[i],weak=bool(matrix[i,j]<.42))
+    return [mapped[i] for i in range(len(targets))]
 
 
-def place(nodes,links):
-    """Keep all names, arrow directions and sources fixed across preview and export."""
-    byname={p['name']:p for p in nodes}
-    depth={}
-    for _ in nodes:
-        for n in byname:
-            incoming=[a for a,b in links if b==n]
-            if all(a in depth for a in incoming):
-                depth[n]=max([0]+[1+depth[a] for a in incoming])
-    if len(depth)!=len(nodes):
-        raise ValueError("资料中有循环依赖，无法可靠地排成单页，请使用展开循环后的代码。")
-    n=len(nodes)
-    levels=max(depth.values())+1
-    if not links or levels>6 or max(list(depth.values()).count(i) for i in range(levels))>6:
-        ordered=sorted(nodes,key=lambda p:depth[p['name']])
-        cols=min(6,max(1,math.ceil(math.sqrt(n*1.6))))
-        rows=math.ceil(n/cols)
-        groups=[ordered[i*cols:(i+1)*cols] for i in range(rows)]
-        for r,row in enumerate(groups):
-            for j,p in enumerate(row):
-                p.update(cx=480+(j-(len(row)-1)/2)*864/cols,cy=270+(r-(rows-1)/2)*390/rows,
-                         cw=864/cols,ch=390/rows)
-    else:
-        for level in range(levels):
-            group=[p for p in nodes if depth[p['name']]==level]
-            for j,p in enumerate(group):
-                p.update(cx=480+(level-(levels-1)/2)*874/levels,cy=270+(j-(len(group)-1)/2)*360/len(group),
-                         cw=874/levels,ch=360/len(group))
-    for p in nodes:
-        w=min(196,p['cw']*.78)
-        h=min(max(48,w/max(1.5,p['aspect'])),98,p['ch']*.72)
-        units=sum(1 if ord(c)>255 else .59 for c in p['name'])
-        font=round(min(19,(w-12)/max(1,units),h*.48),1)
-        if font<7:raise ValueError("有模块名称过长，无法在一页内清晰展示。请用较短的模块名。")
-        p.update(x=p['cx']-w/2,y=p['cy']-h/2,w=w,h=h,font=font)
-    segments=[]
-    for a,b in links:
-        A,B=byname[a],byname[b]
-        if B['cx']>A['cx'] and abs(B['cx']-A['cx'])<A['cw']*1.45:
-            x,y=A['x']+A['w'],A['cy']
-            u,v=B['x'],B['cy']
-            pts=[[x,y],[u,v]]
-        elif abs(A['cx']-B['cx'])<1 and B['cy']>A['cy']:
-            pts=[[A['cx'],A['y']+A['h']],[B['cx'],B['y']]]
-        elif B['cx']>A['cx'] and abs(A['cy']-B['cy'])<1:
-            lane=max(24,min(p['y'] for p in nodes)-64-10*(len(segments)%4))
-            pts=[[A['cx'],A['y']],[A['cx'],lane],[B['cx'],lane],[B['cx'],B['y']]]
-        else:
-            lane=52+7*(len(segments)%6)
-            right=A['x']+A['w']+12
-            left=B['x']-12
-            pts=[[right-12,A['cy']],[right,A['cy']],[right,lane],[left,lane],[left,B['cy']],[left+12,B['cy']]]
-        segments.append(pts)
-    return dict(nodes=nodes,lines=segments,edges=links)
+def expand(graph, picked, parts):
+    """Allocate unused source regions to complete Sequential blocks, never partial ones."""
+    occupied = {(p['key'],p['box']) for p in picked}
+    free = [p for p in parts if (p['key'],p['box']) not in occupied]
+    details = graph.get('code',{}).get('modules',{})
+    for p in picked:
+        layers = details.get(p['name'],{}).get('layers',[])
+        if not 2 <= len(layers) <= min(5,len(free),24-len(occupied)):
+            continue
+        mapped = choose(dict(nodes=[s['name'] for s in layers],functions={}),free)
+        for region, layer in zip(mapped,layers):
+            region.update(layer)
+            occupied.add((region['key'],region['box']))
+        p['layers'] = mapped
+        free = [p for p in free if (p['key'],p['box']) not in occupied]
 
 
 def powerpoint(plan,items):
@@ -155,24 +117,21 @@ def powerpoint(plan,items):
     deck.slide_width=Pt(960)
     deck.slide_height=Pt(540)
     slide=deck.slides.add_slide(deck.slide_layouts[6])
-    for pts in plan['lines']:
-        for i,(a,b) in enumerate(zip(pts,pts[1:])):
-            shape=slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT,*[Pt(c) for c in a+b])
-            shape.line.color.rgb=RGBColor.from_string('405668')
-            shape.line.width=Pt(1.8)
-            if i==len(pts)-2:
-                end=OxmlElement('a:tailEnd')
-                end.set('type','triangle')
-                shape.line._get_or_add_ln().append(end)
     notes=[]
-    for p in plan['nodes']:
-        kind=MSO_SHAPE.ROUNDED_RECTANGLE if p['rounded'] else MSO_SHAPE.RECTANGLE
-        shape=slide.shapes.add_shape(kind,*[Pt(p[k]) for k in ['x','y','w','h']])
-        shape.name=p['name']+' | '+p['key']+' #'+str(p['box'])
-        shape.fill.solid()
-        shape.fill.fore_color.rgb=RGBColor.from_string(p['fill'])
-        shape.line.color.rgb=RGBColor.from_string(p['stroke'])
-        shape.line.width=Pt(1.35)
+
+    def connector(shapes,a,b,color,arrow=True,width=1.8):
+        shape=shapes.add_connector(MSO_CONNECTOR.STRAIGHT,*[Pt(c) for c in a+b])
+        shape.shadow.inherit=False
+        shape.line.color.rgb=RGBColor.from_string(color)
+        shape.line.width=Pt(width)
+        if arrow:
+            end=OxmlElement('a:tailEnd')
+            end.set('type','triangle')
+            shape.line._get_or_add_ln().append(end)
+
+    def write(shapes,t,shape=None):
+        if shape is None:
+            shape=shapes.add_textbox(Pt(t['x']-t['w']/2),Pt(t['y']-.75*t['font']),Pt(t['w']),Pt(t['font']*1.5))
         frame=shape.text_frame
         frame.margin_top=frame.margin_bottom=frame.margin_left=frame.margin_right=Pt(0)
         frame.word_wrap=False
@@ -181,13 +140,54 @@ def powerpoint(plan,items):
         para=frame.paragraphs[0]
         para.alignment=PP_ALIGN.CENTER
         run=para.add_run()
-        run.text=p['name']
+        run.text=t['text']
         run.font.name='Microsoft YaHei'
-        run.font.size=Pt(p['font'])
-        run.font.bold=True
-        run.font.color.rgb=RGBColor.from_string(p['ink'])
+        run.font.size=Pt(t['font'])
+        run.font.bold=t['bold']
+        run.font.color.rgb=RGBColor.from_string(t['ink'])
+
+    def box(shapes,p,fill,header=False):
+        kind=MSO_SHAPE.ROUNDED_RECTANGLE if p['rounded'] else MSO_SHAPE.RECTANGLE
+        shape=shapes.add_shape(kind,Pt(p['x']),Pt(p['y']),Pt(p['w']),Pt(p['header'] if header else p['h']))
+        if p['rounded']:
+            shape.adjustments[0]=min(.16,9/min(p['w'],p['header'] if header else p['h']))
+        shape.name=p['name']+' | '+p['key']+' #'+str(p['box'])
+        shape.shadow.inherit=False
+        shape.fill.solid()
+        shape.fill.fore_color.rgb=RGBColor.from_string(fill)
+        shape.line.color.rgb=RGBColor.from_string(p['stroke'])
+        shape.line.width=Pt(1.2)
+        return shape
+
+    def cite(p):
         row=items[p['key']]
         notes.append(f"{p['name']} ← {p['label']} | {row['title']} | {row['paper']} | {p['bounds']}")
+
+    for idx,pts in enumerate(plan['lines']):
+        for i,(a,b) in enumerate(zip(pts,pts[1:])):
+            connector(slide.shapes,a,b,'216D68' if idx in plan['skips'] else '405668',i==len(pts)-2)
+    for t in plan['annotations']:
+        write(slide.shapes,t)
+    for p in plan['nodes']:
+        cite(p)
+        if not p['labels']:
+            write(slide.shapes,dict(text=p['name'],font=p['font'],bold=True,ink=p['ink']),
+                  box(slide.shapes,p,p['fill']))
+            continue
+        group=slide.shapes.add_group_shape()
+        group.name=p['name']
+        shapes=group.shapes
+        box(shapes,p,p['body'])
+        box(shapes,p,p['fill'],True)
+        for t in p['labels']:
+            write(shapes,t)
+        prev=None
+        for child in p.get('layers',[]):
+            cite(child)
+            if prev:
+                connector(shapes,[p['cx'],prev['y']+prev['h']],[p['cx'],child['y']],'405668',width=1.25)
+            write(shapes,child['labels'][0],box(shapes,child,child['fill']))
+            prev=child
     slide.notes_slide.notes_text_frame.text='\n'.join(notes)
     buf=BytesIO()
     deck.save(buf)
@@ -209,7 +209,9 @@ def register(app,items):
         return key
 
     @app.post('/generate')
+    @tracked
     def generate():
+        report(4,'核对所选候选图')
         data=request.get_json() or {}
         state=cache.get(data.get('ticket',''))
         keys=data.get('ids',[])
@@ -218,7 +220,12 @@ def register(app,items):
         if not isinstance(keys,list) or not keys or not all(isinstance(k,str) and k in state['ids'] for k in keys):
             return jsonify(error="请从本次候选图中选择素材。"),400
         try:
-            parts=[p for k in dict.fromkeys(keys) for p in regions(IMAGES/items[k]['file'])]
+            parts=[]
+            keys=list(dict.fromkeys(keys))
+            for index,k in enumerate(keys):
+                report(8+44*index/len(keys),f'识别原图文字与模块边界 · 第 {index+1}/{len(keys)} 张')
+                parts.extend(regions(IMAGES/items[k]['file']))
+            report(53,f'匹配模块功能 · 已识别 {len(parts)} 个区域')
             picked=choose(state['graph'],parts)
             overrides=data.get('overrides',{})
             if not isinstance(overrides,dict) or any(not isinstance(v,str) for v in overrides.values()):
@@ -231,8 +238,13 @@ def register(app,items):
                     picked[i]=dict(candidate,name=p['name'],weak=False)
             if len({(p['key'],p['box']) for p in picked})!=len(picked):
                 raise ValueError("同一个原图区域已被其他模块使用，请换一个区域。")
-            plan=place(picked,state['graph']['edges'])
-            plan['unused']=[items[k]['title'] for k in keys if k not in {p['key'] for p in picked}]
+            report(65,'匹配内部算子与可用参考区域')
+            expand(state['graph'],picked,parts)
+            report(76,'排列主干与并行分支')
+            plan=place(picked,state['graph']['edges'],state['graph'])
+            report(94,'核对来源并整理单页预览')
+            used={r['key'] for p in picked for r in [p,*p.get('layers',[])]}
+            plan['unused']=[items[k]['title'] for k in keys if k not in used]
             plan['options']=[dict(id=k,label=p['label'],key=p['key'],box=p['box']) for k,p in options.items()]
             plan['version']=secrets.token_hex(8)
             state['plan']=plan

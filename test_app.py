@@ -14,7 +14,7 @@ from analysis_model import analyze, Search
 from app import app, items
 from library_tools import INDEX, fingerprint, similar
 from pptx import Presentation
-from slides import choose, place, powerpoint
+from slides import choose, place, powerpoint, expand
 from retrieval import extract, pick_evidence
 import vision
 
@@ -64,6 +64,49 @@ class ModelTests(unittest.TestCase):
         self.assertEqual([s.text for s in prs.slides[0].shapes if s.has_text_frame],graph['nodes'])
         self.assertIn('Paper',prs.slides[0].notes_slide.notes_text_frame.text)
 
+    def test_hierarchy_and_source_coverage(self):
+        code = """class UNet:
+ def __init__(self):
+    self.encoder = nn.Sequential(nn.Conv2d(3,32,3), nn.ReLU(), nn.ReLU())
+ def forward(self,x):
+    a = self.encoder(x)
+    b = self.attention(a)
+    return self.decoder(b,a)"""
+        g,_ = extract(code,False)
+        parts = [dict(key='src',box=i,bounds=[1,2,30,45],label=n,fill='CCEEFF',
+                      stroke='222222',rounded=True,aspect=2,ink='223344')
+                 for i,n in enumerate(['encoder','attention','decoder','Conv2d','ReLU','ReLU'])]
+        picked = choose(g,parts)
+        expand(g,picked,parts[:3])
+        self.assertFalse(any(p.get('layers') for p in picked))
+        expand(g,picked,parts)
+        plan = place(picked,g['edges'],g)
+        self.assertEqual(plan['layout'],'folded')
+        self.assertEqual(plan['skips'],[1])
+        self.assertEqual([s['name'] for s in picked[0]['layers']],['Conv2d','ReLU','ReLU'])
+        all_parts = [r for p in picked for r in [p,*p.get('layers',[])]]
+        self.assertEqual(len({p['box'] for p in all_parts}),6)
+        deck = Presentation(powerpoint(plan,{'src':{'title':'Paper','paper':'https://example.org'}}))
+        self.assertEqual(len(deck.slides),1)
+        self.assertEqual(deck.slides[0].notes_slide.notes_text_frame.text.count('Paper'),6)
+        self.assertTrue(any(hasattr(s,'shapes') for s in deck.slides[0].shapes))
+
+    def test_route_geometry(self):
+        for n in [4,7,12,24]:
+            names = [str(i) for i in range(n)]
+            nodes = [dict(name=x,aspect=2) for x in names]
+            edges = [[str(i),str(i+1)] for i in range(n-1)]+[['0',str(n-1)]]
+            if n == 4:
+                edges = [['0','1'],['0','2'],['1','3'],['2','3']]
+            plan=place(nodes,edges)
+            self.assertEqual(len(plan['lines']),len(edges))
+            for path in plan['lines']:
+                for (x,y),(u,v) in zip(path,path[1:]):
+                    self.assertTrue(0<=x<=960 and 0<=y<=540 and (x==u or y==v))
+                    for p in nodes:
+                        self.assertFalse(min(x,u)<p['x']+p['w']-.01 and max(x,u)>p['x']+.01
+                                         and min(y,v)<p['y']+p['h']-.01 and max(y,v)>p['y']+.01)
+
     def test_visual_link(self):
         im=Image.new('RGB',(490,160),'white')
         draw=ImageDraw.Draw(im)
@@ -107,6 +150,30 @@ class ModelTests(unittest.TestCase):
 class WebTests(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
+
+    def test_progress(self):
+        headers={'Accept':'application/x-ndjson'}
+        def events(path,**kwargs):
+            response=self.client.post(path,headers=headers,**kwargs)
+            rows=[json.loads(line) for line in response.response]
+            response.close()
+            percents=[r['percent'] for r in rows[:-1]]
+            self.assertTrue(percents and percents==sorted(percents) and max(percents)<100)
+            return rows
+        doc=events('/search',data={'file':(sample_pdf(),'sample.pdf')})
+        self.assertTrue(any('1/1 页' in row.get('stage','') for row in doc))
+        self.assertIn('result',doc[-1])
+        self.assertIn('error',events('/generate',json={'ids':[]})[-1])
+        self.assertIn('error',events('/search',data={'text':' '})[-1])
+        if items:
+            result=events('/search',data={'text':'encoder -> decoder'})[-1]['result']
+            parts=[dict(key=result['rows'][0]['id'],box=i,bounds=[0,0,10,10],label=n,
+                        fill='FFFFFF',stroke='222222',rounded=True,aspect=2,ink='223344')
+                   for i,n in enumerate(['encoder','decoder'])]
+            with patch('slides.regions',return_value=parts):
+                build=events('/generate',json={'ticket':result['ticket'],'ids':[parts[0]['key']]})
+            self.assertGreaterEqual(len(build),6)
+            self.assertEqual(len(build[-1]['result']['nodes']),2)
 
     def test_code_is_static(self):
         content = b"raise SystemExit\nclass Net:\n def forward(self,x): return self.decoder(self.encoder(x))"
