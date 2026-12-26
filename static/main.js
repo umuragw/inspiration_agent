@@ -265,6 +265,9 @@ function draw(plan){
   }
   function write(t){
     const text=svgNode('text',{x:t.x,y:t.y,'dominant-baseline':'central','text-anchor':'middle','font-size':t.font,'font-weight':t.bold?700:400,fill:'#'+t.ink});
+    if(/[\u0300-\u036f\u2070-\u209f]/u.test(t.text)){
+      text.setAttribute('font-family','Cambria Math, Segoe UI Symbol, Microsoft YaHei, sans-serif');
+    }
     text.textContent=t.text;svg.append(text);
   }
   function paint(m){
@@ -274,9 +277,9 @@ function draw(plan){
       svg.append(svgNode('line',{x1:m.a[0],y1:m.a[1],x2:m.b[0],y2:m.b[1],stroke:'#'+m.color,'stroke-width':m.weight}));
       return;
     }
-    const attrs={'data-source':m.source,fill:'#'+m.fill,stroke:m.stroke?'#'+m.stroke:'none','stroke-width':m.weight};
-    svg.append(m.kind==='oval'?svgNode('ellipse',{...attrs,cx:m.x+m.w/2,cy:m.y+m.h/2,rx:m.w/2,ry:m.h/2}):
-      svgNode('rect',{...attrs,x:m.x,y:m.y,width:m.w,height:m.h,rx:m.r}));
+    if(m.kind!=='module'||!m.art)throw new Error('候选模块图像缺失，请重新生成。');
+    svg.append(svgNode('image',{'data-source':m.source,href:'data:image/png;base64,'+m.art,
+      x:m.x,y:m.y,width:m.w,height:m.h,preserveAspectRatio:'none'}));
   }
   plan.background.forEach(paint);
   plan.lines.forEach((line,i)=>arrow(line,plan.skips.includes(i)?'216D68':'405668'));
@@ -306,7 +309,7 @@ function draw(plan){
     name.setAttribute('aria-label',m.name+' 展示名称');
     shape.setAttribute('aria-label',m.name+' 形状');
     width.setAttribute('aria-label',m.name+' 宽度');
-    for(const [value,caption] of [['original','原形状'],['square','直角'],['round','圆角']]){
+    for(const [value,caption] of [['original','保留原图'],['square','直角'],['round','圆角']]){
       shape.add(new Option(caption,value));
     }
     for(const size of [85,100,105])width.add(new Option('宽 '+size+'%',size));

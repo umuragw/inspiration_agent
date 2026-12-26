@@ -21,6 +21,18 @@ import vision
 ROWS = json.loads(INDEX.read_bytes())
 
 
+def source_sample():
+    from source_art import extract
+    img=Image.new('RGB',(160,80),'white')
+    draw=ImageDraw.Draw(img)
+    draw.rounded_rectangle((10,10,149,69),10,fill='#CCEEFF',outline='#2244AA',width=3)
+    draw.text((45,30),'Encoder',fill='black')
+    return extract(img,[10,10,150,70],[(43,28,107,48,'Encoder')])
+
+
+ART=source_sample()['art']
+
+
 def sample_pdf():
     out = io.BytesIO()
     writer = PdfWriter()
@@ -87,7 +99,7 @@ class ModelTests(unittest.TestCase):
     def test_layouts_do_not_invent_edges(self):
         for pattern in ('architecture','framework','pipeline'):
             for count in (1,4,9,24):
-                parts=[dict(key='src',box=i,ink='223344',name='Layer'+str(i),aspect=2,rounded=False,fill='FFFFFF',stroke='223344') for i in range(count)]
+                parts=[dict(art=ART,key='src',box=i,ink='223344',name='Layer'+str(i),aspect=2,rounded=False,fill='FFFFFF',stroke='223344') for i in range(count)]
                 for connected in (False,True):
                     edges=[[a['name'],b['name']] for a,b in zip(parts,parts[1:])] if connected else []
                     plan=place(parts,edges,{'pattern':pattern})
@@ -101,12 +113,46 @@ class ModelTests(unittest.TestCase):
         txt='Table 1. Baseline measurements. '*400 + ' We propose a new attention module with a decoder.'
         self.assertIn('We propose',pick_evidence(txt))
 
+    def test_cutout_and_editable_text(self):
+        from base64 import b64decode
+        from slides import validate_sources
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+        original=source_sample()
+        cutout=Image.open(io.BytesIO(b64decode(original['art'])))
+        self.assertEqual(cutout.getpixel((0,0))[3],0)
+        self.assertEqual(cutout.crop((35,18,94,38)).getcolors(),[(59*20,(204,238,255,255))])
+        self.assertIn((34,68,170,255),[color for _,color in cutout.getcolors()])
+        p=dict(original,key='ref',box=0,label='Encoder',name='解码')
+        for pattern in ('architecture','framework','pipeline'):
+            plan=place([p],[],{'pattern':pattern})
+            validate_sources(plan,{'ref#0':original|dict(label='Encoder')})
+            deck=Presentation(powerpoint(plan,{'ref':dict(title='A',paper='B')}))
+            group=next(g for g in deck.slides[0].shapes if hasattr(g,'shapes'))
+            self.assertEqual(len(group.shapes),2)
+            self.assertEqual(group.shapes[0].shape_type,MSO_SHAPE_TYPE.PICTURE)
+            self.assertEqual(group.shapes[0].image.blob,b64decode(ART))
+            self.assertEqual(group.shapes[1].text,'解码')
+            p['marks'][0]['art']='altered'
+            with self.assertRaises(ValueError):
+                validate_sources(plan,{'ref#0':original|dict(label='Encoder')})
+
+    def test_reject_unseparated_or_complex_art(self):
+        from source_art import extract
+        img=Image.new('RGB',(160,80),'white')
+        draw=ImageDraw.Draw(img)
+        draw.text((45,30),'Encoder',fill='black')
+        words=[(43,28,107,48,'Encoder')]
+        self.assertIsNone(extract(img,[10,10,150,70],words))
+        draw.rectangle((10,10,149,69),outline='blue',width=2)
+        draw.line((20,60,134,50),fill='red',width=3)
+        self.assertIsNone(extract(img,[10,10,150,70],words))
+
     def test_missing_source(self):
         with self.assertRaises(ValueError):
             choose({'nodes':['Real'],'functions':{}},[])
 
     def test_ppt(self):
-        parts=[dict(key='id',box=i,bounds=[1,2,30,45],label=n,fill='CCEEFF',
+        parts=[dict(art=ART,key='id',box=i,bounds=[1,2,30,45],label=n,fill='CCEEFF',
                     stroke='222222',rounded=False,aspect=2,ink='223344') for i,n in enumerate(['Encoder','Decoder'])]
         graph={'nodes':['encoder','decoder'],'functions':{},'edges':[['encoder','decoder']]}
         plan=place(choose(graph,parts),graph['edges'])
@@ -125,7 +171,7 @@ class ModelTests(unittest.TestCase):
     b = self.attention(a)
     return self.decoder(b,a)"""
         g,_ = extract(code,False)
-        parts = [dict(key='src',box=i,bounds=[1,2,30,45],label=n,fill='CCEEFF',
+        parts = [dict(art=ART,key='src',box=i,bounds=[1,2,30,45],label=n,fill='CCEEFF',
                       stroke='222222',rounded=True,aspect=2,ink='223344')
                  for i,n in enumerate(['encoder','attention','decoder','Conv2d','ReLU','ReLU'])]
         picked = choose(g,parts)
@@ -146,7 +192,7 @@ class ModelTests(unittest.TestCase):
     def test_route_geometry(self):
         for n in [4,7,12,24]:
             names = [str(i) for i in range(n)]
-            nodes = [dict(key='src',box=i,ink='223344',name=x,aspect=2,rounded=False,fill='FFFFFF',stroke='223344') for i,x in enumerate(names)]
+            nodes = [dict(art=ART,key='src',box=i,ink='223344',name=x,aspect=2,rounded=False,fill='FFFFFF',stroke='223344') for i,x in enumerate(names)]
             edges = [[str(i),str(i+1)] for i in range(n-1)]+[['0',str(n-1)]]
             if n == 4:
                 edges = [['0','1'],['0','2'],['1','3'],['2','3']]
@@ -219,7 +265,7 @@ class WebTests(unittest.TestCase):
         self.assertIn('error',events('/search',data={'text':' '})[-1])
         if items:
             result=events('/search',data={'text':'encoder -> decoder'})[-1]['result']
-            parts=[dict(key=result['rows'][0]['id'],box=i,bounds=[0,0,10,10],label=n,
+            parts=[dict(art=ART,key=result['rows'][0]['id'],box=i,bounds=[0,0,10,10],label=n,
                         fill='FFFFFF',stroke='222222',rounded=True,aspect=2,ink='223344')
                    for i,n in enumerate(['encoder','decoder'])]
             with patch('slides.regions',return_value=parts):
@@ -278,7 +324,7 @@ class WebTests(unittest.TestCase):
             r=self.client.post('/search',data={'text':'Transformer Encoder -> Attention -> Decoder',
                                                'pattern':pattern,'mode':'text'}).json
             key=r['rows'][0]['id']
-            parts=[dict(key=key,box=i,bounds=[0,0,30,45],label=n,fill='CCEEFF',
+            parts=[dict(art=ART,key=key,box=i,bounds=[0,0,30,45],label=n,fill='CCEEFF',
                         stroke='222222',rounded=True,aspect=2,ink='223344') for i,n in enumerate(r['graph']['nodes'])]
             with patch('slides.regions',return_value=parts):
                 plan=self.client.post('/generate',json={'ticket':r['ticket'],'ids':[key],'pattern':'bogus'}).json
@@ -295,7 +341,7 @@ class WebTests(unittest.TestCase):
     def test_only_selected_regions_and_cross_source_composition(self):
         from slides import customize,validate_sources,source_id
         for pattern in ('architecture','framework','pipeline'):
-            options={i+'#0':dict(key=i,box=0,bounds=[1,2,30,45],label=i,fill='CCEEFF',
+            options={i+'#0':dict(art=ART,key=i,box=0,bounds=[1,2,30,45],label=i,fill='CCEEFF',
                           stroke='222222',rounded=True,aspect=2,ink='223344') for i in ('A','B','C')}
             picked=[dict(options[k],name=n) for k,n in [('A#0','encoder'),('B#0','decoder')]]
             for change in [{'9':{}},{'0':{'source':'unknown#3'}},{'0':{'source':'B#0'}}]:

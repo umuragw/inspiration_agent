@@ -1,5 +1,5 @@
 """Compose a one-page editable presentation from identified reference regions only."""
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from io import BytesIO
 import re
 import secrets
@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 from pptx import Presentation
 from pptx.util import Pt
-from pptx.enum.shapes import MSO_SHAPE, MSO_CONNECTOR
+from pptx.enum.shapes import MSO_CONNECTOR
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN, MSO_AUTO_SIZE
 from pptx.dml.color import RGBColor
 from pptx.oxml.xmlchemy import OxmlElement
@@ -24,14 +24,12 @@ from progress import report, tracked
 from library_tools import IMAGES,ROOT
 import vision
 import semantic
+from source_art import extract, artwork
+from base64 import b64decode
 
 
 def place(nodes,links,graph=None):
     return compose(nodes,links,{'pattern':'architecture',**(graph or {}),'edges':links})
-
-
-def rgb(color):
-    return ''.join('%02X'%int(c) for c in color)
 
 
 @lru_cache(96)
@@ -48,21 +46,14 @@ def regions(file):
     for idx,(x,y,w,h) in enumerate(meta['boxes']):
         left,top,right,bottom=[round(a) for a in (x*sx,y*sy,(x+w)*sx,(y+h)*sy)]
         bounds=[left,top,min(right,img.width),min(bottom,img.height)]
-        words=[s for a,b,c,d,s in rows if left<=(a+c)/2<=right and top<=(b+d)/2<=bottom
+        words=[(a,b,c,d,s) for a,b,c,d,s in rows if left<=(a+c)/2<=right and top<=(b+d)/2<=bottom
                and c-a<(right-left)*1.5 and re.search('[a-zA-Z]{2}|[\u4e00-\u9fff]',s)]
         if not words:continue
-        name=' '.join(words)[:96]
+        name=' '.join(word[-1] for word in words)[:96]
         if name.lower().startswith(('figure ','table ','fig.','(a)','(b)')):continue
-        sample=np.asarray(img.crop(bounds).resize((48,32)))
-        middle=sample[3:-3,3:-3].reshape(-1,3)
-        base=np.median(middle,axis=0)
-        border=np.vstack([sample[0],sample[-1],sample[:,0],sample[:,-1]])
-        stroke=np.percentile(border,10,axis=0)
-        if np.linalg.norm(stroke-base)<55:stroke=base*.55
-        corners=sample[[0,0,-1,-1],[0,-1,0,-1]]
-        rounded=bool(np.mean(np.linalg.norm(corners.astype(float)-base,axis=1))>32)
-        pieces.append(dict(key=key,box=idx,bounds=bounds,label=name,fill=rgb(base),stroke=rgb(stroke),
-                           rounded=rounded,aspect=w/h,ink='FFFFFF' if base.mean()<125 else '162735'))
+        original=extract(img,bounds,words)
+        if original:
+            pieces.append(dict(key=key,box=idx,label=name,**original))
     return pieces
 
 
@@ -70,7 +61,7 @@ def choose(graph,parts):
     targets=graph['nodes']
     if not targets:
         raise ValueError("资料里没有可确认的模块名。请补充含模块名的论文方法段或模型代码。")
-    if not parts:raise ValueError("所选图没有识别到带文字的模块边框，请选择其他候选图。")
+    if not parts:raise ValueError("所选图未能分离出可换字的完整模块，请增加其他候选图。")
     if len(targets)>24:raise ValueError("模型超过单页可读容量，请仅提供要展示的主干代码或方法段。")
     if len(parts)<len(targets):
         raise ValueError(f"资料含 {len(targets)} 个模块，所选图只识别到 {len(parts)} 个可用模块。请增加候选图。")
@@ -90,10 +81,22 @@ def choose(graph,parts):
                                  'fusion':'concat|merge|combination'}.items():
                 if role in keys and re.search(aliases,label,re.I):
                     matrix[i,j]+=.75
+    # Prefer one reference family for similar matches. A clearly closer
+    # label can still come from another selected paper.
+    counts=Counter(p['key'] for p in parts)
+    primary=max(counts,key=lambda k:(
+        min(counts[k],len(targets))/len(targets)*.16+
+        np.mean(matrix[:,[j for j,p in enumerate(parts) if p['key']==k]].max(axis=1))))
+    def fit(i,j):
+        p=parts[j]
+        left,top,right,bottom=p['bounds']
+        resolution=min(1,(right-left)/165,(bottom-top)/56)
+        proportion=min(1,p['aspect']/1.8,4/p['aspect'])
+        return matrix[i,j]+.10*(p['key']==primary)+.10*resolution+.07*proportion
     used=set()
     mapped={}
     for i in sorted(range(len(names)),key=lambda k:-matrix[k].max()):
-        j=max((j for j in range(len(parts)) if j not in used),key=lambda j:matrix[i,j])
+        j=max((j for j in range(len(parts)) if j not in used),key=lambda j:fit(i,j))
         used.add(j)
         mapped[i]=dict(parts[j],name=targets[i],weak=bool(matrix[i,j]<.42))
     return [mapped[i] for i in range(len(targets))]
@@ -165,9 +168,10 @@ def validate_sources(plan,options):
         for part,box in zip(refs,boxes):
             ref=source_id(part)
             original=options.get(ref)
-            if (ref in used or not original or box.get('source')!=ref or box['kind']!='rect'
-                    or any(part[k]!=original[k] for k in ('bounds','label','fill','stroke'))
-                    or any(box[k]!=original[k] for k in ('fill','stroke'))):
+            if (ref in used or not original or box.get('source')!=ref or box['kind']!='module'
+                    or not original.get('art')
+                    or any(part[k]!=original[k] for k in ('bounds','label','art','ink'))
+                    or box['art']!=artwork(part)):
                 raise ValueError('模块来源无效，请重新选择候选图。')
             used.add(ref)
 
@@ -212,25 +216,17 @@ def powerpoint(plan,items):
             return write(shapes,m)
         if m['kind']=='line':
             return connector(shapes,m['a'],m['b'],m['color'],m['arrow'],m['weight'])
-        oval=m['kind']=='oval'
-        kind=MSO_SHAPE.OVAL if oval else MSO_SHAPE.ROUNDED_RECTANGLE if m['r'] else MSO_SHAPE.RECTANGLE
-        shape=shapes.add_shape(kind,*[Pt(m[k]) for k in ('x','y','w','h')])
+        if m['kind']!='module' or not m.get('art'):
+            raise ValueError('缺少候选模块的原图，无法导出。')
+        image=BytesIO(b64decode(m['art'],validate=True))
+        shape=shapes.add_picture(image,*[Pt(m[k]) for k in ('x','y','w','h')])
         shape.name='Reference '+m['source']
-        if m['r'] and not oval:
-            shape.adjustments[0]=m['r']/min(m['w'],m['h'])
-        shape.shadow.inherit=False
-        shape.fill.solid()
-        shape.fill.fore_color.rgb=RGBColor.from_string(m['fill'])
-        if m['stroke']:
-            shape.line.color.rgb=RGBColor.from_string(m['stroke'])
-            shape.line.width=Pt(m['weight'])
-        else:
-            shape.line.fill.background()
 
     def cite(p):
         row=items[p['key']]
         notes.append(f"{p['display']} ({p['name']}) ← {p['label']} | {source_id(p)} | {row['title']} | {row['paper']} | {p['bounds']}")
 
+    notes.extend(f"{a} → {b}" for a,b in plan['edges'])
     for mark in plan['background']:
         paint(slide.shapes,mark)
     for idx,pts in enumerate(plan['lines']):
@@ -242,6 +238,8 @@ def powerpoint(plan,items):
         cite(p)
         group=slide.shapes.add_group_shape()
         group.name=f"{p['display']} | {p['key']} #{p['box']}"
+        if p.get('detail'):
+            notes.append(' · '.join(p['detail']))
         for m in p['marks']:
             paint(group.shapes,m)
         for child in p.get('layers',[]):
@@ -305,6 +303,9 @@ def register(app,items):
             customize(picked,options,data.get('edits',{}))
             report(76,'编排'+TYPES[pattern])
             plan=place(picked,state['graph']['edges'],state['graph'])
+            if (plan['edges']!=state['graph']['edges'] or len(plan['lines'])!=len(plan['edges'])
+                    or [p['name'] for p in plan['nodes']]!=state['graph']['nodes']):
+                raise ValueError('模块或依赖与输入资料不一致。')
             report(94,'核对来源并整理单页预览')
             validate_sources(plan,options)
             used={r['key'] for p in picked for r in [p,*p.get('layers',[])]}
@@ -312,7 +313,11 @@ def register(app,items):
             plan['options']=[dict(id=k,label=p['label'],key=p['key'],box=p['box']) for k,p in options.items()]
             plan['version']=secrets.token_hex(8)
             state['plan']=plan
-            return jsonify(plan)
+            # Send only the rendered artwork, once per reference.
+            def public(obj):
+                return {k:v for k,v in obj.items() if k not in ('art','layers')}
+            nodes=[dict(public(p),layers=[public(c) for c in p.get('layers',[])]) for p in picked]
+            return jsonify(dict(plan,nodes=nodes))
         except ValueError as exc:
             return jsonify(error=str(exc)),400
 
