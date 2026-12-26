@@ -146,6 +146,10 @@ def extract(source,deep,pattern='architecture',api_key='',model=''):
                 value=clean_value(m.get(field),48)
                 if value and value in source:
                     facts[field]=value
+            steps=m.get('steps')
+            if (isinstance(steps,list) and 2<=len(steps)<=5 and
+                    all(isinstance(t,str) and t.isprintable() and t.strip() and len(t)<=22 and t in source for t in steps)):
+                facts['steps']=steps
             proof=clean_value(m.get('evidence'),140)
             if proof and proof in source:
                 facts['evidence']=proof
@@ -259,8 +263,6 @@ def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model='',review=
     ready=[]
     for i,row in enumerate(ranked[:30]):
         report(90+6*i/min(30,len(ranked)),f'核对候选图可复用区域 · 已确认 {len(ready)} 张')
-        if info.get(row['id'],{}).get('boxes')==[]:
-            continue
         try:
             parts=regions(IMAGES/row['file'])
         except (OSError,ValueError):

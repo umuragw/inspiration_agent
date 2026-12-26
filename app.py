@@ -11,7 +11,8 @@ from flask import Flask, abort, jsonify, render_template, request, send_file
 from pypdf import PdfReader
 from PIL import Image
 from analysis_model import Search
-from retrieval import retrieve, pictures
+from retrieval import retrieve, pictures, extract
+import reference
 from slides import register
 from progress import report, tracked
 import language
@@ -232,6 +233,20 @@ def search():
             raise ValueError("请选择有效的检索方式。")
         if not source:
             raise ValueError("请粘贴文本或提供有可读内容的文件。")
+        picture=request.files.get('reference')
+        if picture:
+            check_origin()
+            key='upload-'+secrets.token_hex(10)
+            report(20,'读取参考图，测量轮廓、色彩和分区')
+            parts=reference.uploaded(picture.stream,key)
+            graph,_=extract(source,deep,pattern,api_key,model)
+            if review is not None:
+                paper_demo.apply_review(graph,source,review)
+            if not graph['nodes']:
+                raise ValueError('未识别到模块，请启用深度分析，或粘贴如 Encoder → Attention → Decoder 的依赖。')
+            row=dict(id=key,title='上传的参考图',paper='',pattern=graph['pattern'])
+            ticket=remember(graph,[row],(check_client(api_key),model) if deep else None,parts)
+            return jsonify(graph={'pattern':graph['pattern']},rows=[row],ticket=ticket,direct=True)
         report(18, "定位文档插图" if mode=="document" else "整理输入文本")
         refs = pictures(upload) if mode=="document" else []
         graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep,api_key,model,review)

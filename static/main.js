@@ -64,7 +64,49 @@ async function requestModels(action){
     }
   }
 }
-let paperDemo=false;
+let paperDemo=false, referenceFile=null, previewUrl='', direct=false, previous=null;
+function selectReference(file){
+  if(file && (!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>24*1024*1024)){
+    $('message').textContent='请使用 24 MB 以内的 PNG、JPEG 或 WebP 图片。';return false;
+  }
+  if(previewUrl)URL.revokeObjectURL(previewUrl);
+  referenceFile=file;previewUrl=file?URL.createObjectURL(file):'';
+  $('refThumb').hidden=$('clearRef').hidden=!file;
+  if(file)$('refThumb').src=previewUrl;else $('refThumb').removeAttribute('src');
+  $('refName').textContent=file?file.name:'上传参考图（可选）';
+  $('submit').textContent=file?'按参考图生成 PPT　→':'检索参考图　→';
+  $('refFile').value='';
+  return true;
+}
+function changeReference(file){if(file && selectReference(file))load();}
+$('refFile').onchange=e=>changeReference(e.target.files[0]);
+$('clearRef').onclick=()=>{selectReference(null);load();};
+$('refDrop').ondragover=e=>e.preventDefault();
+$('refDrop').ondrop=e=>{e.preventDefault();changeReference(e.dataTransfer.files[0]);};
+document.addEventListener('paste',e=>{
+  if($('searchView').hidden||building)return;
+  const file=e.clipboardData.files[0];
+  if(file?.type.startsWith('image/')){e.preventDefault();changeReference(file);}
+});
+function directMode(data){
+  direct=true;ticket=data.ticket;candidates=data.rows;selection=new Set([data.rows[0].id]);
+  $('pick').hidden=false;$('all').hidden=$('switchRef').hidden=true;
+  $('cards').replaceChildren();$('message').replaceChildren();$('heading').textContent='已上传参考图';
+  $('generate').textContent='按参考图生成';syncPick();
+}
+$('refAfter').onchange=async e=>{
+  const file=e.target.files[0];e.target.value='';if(!file || building)return;
+  const serial=queryVersion,form=new FormData();form.set('ticket',ticket);form.set('reference',file);
+  building=true;syncPick();$('progress').textContent='';
+  try{
+    const data=await tracked('/reference',{method:'POST',body:form},$('buildMeter'),'解析参考图',serial);
+    if(serial!==queryVersion || !selectReference(file))return;
+    previous={ticket,candidates,selection,heading:$('heading').textContent};
+    directMode(data);building=false;await generate({});
+  }catch(err){if(serial===queryVersion)$('progress').textContent=err.message;}
+  finally{if(serial===queryVersion){building=false;syncPick();}}
+};
+function sourceURL(id){return id.startsWith('upload-')?previewUrl:'/image/'+id;}
 function selectMode(){
   paperDemo=false;
   const mode=controls.mode.value, textMode=mode==='text', doc=mode==='document';
@@ -148,7 +190,7 @@ async function load(isSearch=false, requestedPage=0){
     $('credentials').scrollIntoView({block:'nearest'});return;
   }
   const serial=++queryVersion;
-  building=false;
+  building=false;direct=false;previous=null;$('all').hidden=$('switchRef').hidden=false;
   $('parseMeter').hidden=$('buildMeter').hidden=true;
   searching=isSearch; page=requestedPage;
   selection.clear();candidates=[];ticket='';$('pick').hidden=true;$('progress').textContent='';
@@ -160,10 +202,12 @@ async function load(isSearch=false, requestedPage=0){
     const form=new FormData($('query'));
     if(paperDemo){form.delete('file');form.set('example','1');}
     form.delete('api_key');
+    if(referenceFile)form.set('reference',referenceFile);
     for(const [k,v] of Object.entries(filters))form.set(k,v);
     const data=isSearch?await tracked('/search',{method:'POST',body:form},$('parseMeter'),'解析资料',serial):
       await get('/browse?'+new URLSearchParams({...filters,page}));
     if(serial!==queryVersion)return;
+    if(data.direct){directMode(data);await generate({});return;}
     ticket=data.ticket||'';candidates=data.rows;
     $('heading').textContent=(isSearch?'候选':'浏览')+typeNames[filters.pattern]+' · '+(isSearch?data.rows.length:data.count);
     $('message').replaceChildren();
@@ -177,9 +221,9 @@ async function load(isSearch=false, requestedPage=0){
   }finally{if(serial===queryVersion)$('submit').disabled=false;}
 }
 $('query').onsubmit=e=>{e.preventDefault();load(true);};
-$('query').onreset=()=>setTimeout(()=>{$('venue').value='';syncAnalysis();selectMode();load();});
+$('query').onreset=()=>setTimeout(()=>{selectReference(null);$('venue').value='';syncAnalysis();selectMode();load();});
 // A filter change must never silently trigger another paid request.
-function filterChanged(){load(searching&&!$('deep').checked);}
+function filterChanged(){load(!referenceFile&&searching&&!$('deep').checked);}
 $('venue').onchange=filterChanged;
 for(const radio of controls.pattern)radio.onchange=filterChanged;
 for(const radio of controls.mode)radio.onchange=()=>{
@@ -235,13 +279,13 @@ function describe(g){
     more.append(elem('small',g.note));host.append(more);
   }else host.append(elem('p','未确认模块名称，可浏览候选图。生成前请补充模型定义或方法段。'));
 }
-function zoom(id){$('big').src='/image/'+id;$('zoom').showModal();}
+function zoom(id){$('big').src=sourceURL(id);$('zoom').showModal();}
 $('close').onclick=()=>$('zoom').close();
 function syncPick(){
   $('picked').textContent='已选 '+selection.size+' / '+candidates.length;
   $('all').textContent=selection.size===candidates.length?'取消全选':'全选';
   $('generate').disabled=building||!selection.size;
-  $('all').disabled=$('back').disabled=building;
+  $('refAfter').disabled=$('all').disabled=$('back').disabled=building;
   $('download').setAttribute('aria-disabled',String(building));
   for(const el of document.querySelectorAll('article button,.origin select,.origin input,.origin button'))el.disabled=building;
   for(const b of document.querySelectorAll('article button')){
@@ -277,21 +321,24 @@ function svgNode(tag,attrs){
   return node;
 }
 function draw(plan){
+  $('back').textContent=direct&&!previous?'← 返回资料':'← 返回候选';
   $('previewTitle').textContent=typeNames[plan.pattern]+' · 单页预览';
   const svg=svgNode('svg',{viewBox:'0 0 960 540',role:'img','aria-label':'单页 PPT 预览'});
-  function arrow(points,color='405668',width=1.8){
+  function arrow(points,color='405668',width=1.8,dash=false){
     const key='arrow'+color;
     if(!svg.querySelector('#'+key)){
       const marker=svgNode('marker',{id:key,viewBox:'0 0 10 10',refX:10,refY:5,markerWidth:5,markerHeight:5,orient:'auto'});
       marker.append(svgNode('path',{d:'M0,0 L10,5 L0,10 z',fill:'#'+color}));svg.append(marker);
     }
-    svg.append(svgNode('polyline',{points:points.map(p=>p.join(',')).join(' '),fill:'none',stroke:'#'+color,'stroke-width':width,'marker-end':'url(#'+key+')'}));
+    svg.append(svgNode('polyline',{points:points.map(p=>p.join(',')).join(' '),fill:'none',stroke:'#'+color,'stroke-width':width,'stroke-dasharray':dash?'6 4':'none','marker-end':'url(#'+key+')'}));
   }
   function write(t){
     const text=svgNode('text',{x:t.x,y:t.y,'dominant-baseline':'central','text-anchor':'middle','font-size':t.font,'font-weight':t.bold?700:400,fill:'#'+t.ink});
     if(/[\u0300-\u036f\u2070-\u209f]/u.test(t.text)){
       text.setAttribute('font-family','Cambria Math, Segoe UI Symbol, Microsoft YaHei, sans-serif');
     }
+    if(t.family)text.setAttribute('font-family',t.family+', SimSun, serif');
+    if(t.rotation)text.setAttribute('transform','rotate('+t.rotation+' '+t.x+' '+t.y+')');
     text.textContent=t.text;svg.append(text);
   }
   function paint(m){
@@ -301,12 +348,17 @@ function draw(plan){
       svg.append(svgNode('line',{x1:m.a[0],y1:m.a[1],x2:m.b[0],y2:m.b[1],stroke:'#'+m.color,'stroke-width':m.weight}));
       return;
     }
+    if(m.kind==='native'||m.kind==='frame'){
+      svg.append(svgNode('rect',{'data-source':m.source,x:m.x,y:m.y,width:m.w,height:m.h,rx:m.r,
+        fill:m.fill?'#'+m.fill:'none',stroke:m.stroke?'#'+m.stroke:'none','stroke-width':m.weight,
+        'stroke-dasharray':m.dash?'6 4':'none'}));return;
+    }
     if(m.kind!=='module'||!m.art)throw new Error('候选模块图像缺失，请重新生成。');
     svg.append(svgNode('image',{'data-source':m.source,href:'data:image/png;base64,'+m.art,
       x:m.x,y:m.y,width:m.w,height:m.h,preserveAspectRatio:'none'}));
   }
   plan.background.forEach(paint);
-  plan.lines.forEach((line,i)=>arrow(line,plan.skips.includes(i)?'216D68':'405668'));
+  plan.lines.forEach((line,i)=>arrow(line,plan.lineInk||(plan.skips.includes(i)?'216D68':'405668'),plan.weight,!!plan.lineInk&&plan.skips.includes(i)));
   plan.annotations.forEach(write);
   $('origins').replaceChildren();
   const parts=plan.nodes.flatMap(n=>[n,...(n.layers||[])]);
@@ -319,8 +371,8 @@ function draw(plan){
     const box=elem('div','','origin'),pic=elem('canvas'),photo=new Image(),desc=elem('div');
     const [x,y,r,b]=m.bounds;pic.width=r-x;pic.height=b-y;pic.onclick=()=>zoom(m.key);
     photo.onload=()=>pic.getContext('2d').drawImage(photo,x,y,r-x,b-y,0,0,r-x,b-y);
-    photo.src='/image/'+m.key;
-    const a=elem('a',row.title+' ↗');a.href=row.paper;a.target='_blank';a.rel='noopener noreferrer';
+    photo.src=sourceURL(m.key);
+    const a=elem('a',row.title+' ↗');a.href=row.paper||previewUrl;a.target='_blank';a.rel='noopener noreferrer';
     desc.append(elem('strong',(m.slot.includes('.')?'子模块 · ':'')+m.label+' → '+m.display),a);
     const change=elem('select');
     change.setAttribute('aria-label','更换 '+m.name+' 的参考模块');
@@ -361,6 +413,14 @@ function draw(plan){
   $('download').href='/pptx/'+ticket+'/'+plan.version;
   $('searchView').hidden=true;$('preview').hidden=false;window.scrollTo(0,0);
 }
-$('back').onclick=()=>{$('preview').hidden=true;$('searchView').hidden=false;$('heading').scrollIntoView();};
+$('back').onclick=()=>{
+  $('preview').hidden=true;$('searchView').hidden=false;
+  if(previous){
+    ({ticket,candidates,selection}=previous);$('heading').textContent=previous.heading;
+    selectReference(null);direct=false;previous=null;$('all').hidden=$('switchRef').hidden=false;
+    $('generate').textContent='生成'+typeNames[controls.pattern.value]+'　→';renderCards(candidates);syncPick();
+  }
+  (direct?$('query'):$('heading')).scrollIntoView();
+};
 syncAnalysis();selectMode();
 load();

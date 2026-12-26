@@ -500,6 +500,66 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response.json['graph']['nodes'],['decoder'])
 
     @unittest.skipUnless(items, "requires a restored library")
+    @staticmethod
+    def reference_image():
+        image=Image.new('RGB',(600,200),'white')
+        ImageDraw.Draw(image).rectangle((200,65,400,135),'#EECCDD','black',3)
+        data=io.BytesIO()
+        image.save(data,'PNG')
+        data.seek(0)
+        return data,'reference.png'
+
+    @patch('ocr.engine')
+    def test_native_reference_reuse(self,engine):
+        engine.return_value.return_value=([],None)
+        for pattern in ('architecture','framework','pipeline'):
+            args=dict(mode='text',text='Encoder -> Fusion -> Decoder',pattern=pattern,reference=self.reference_image())
+            with patch('app.retrieve',side_effect=AssertionError('unexpected gallery lookup')):
+                result=self.client.post('/search',data=args).json
+            self.assertTrue(result['direct'])
+            key=result['rows'][0]['id']
+            self.assertNotIn(key,items)
+            body=dict(ticket=result['ticket'],ids=[key])
+            plan=self.client.post('/generate',json=body).json
+            self.assertEqual(plan['layout'],'reference-'+pattern)
+            self.assertEqual(len(plan['nodes']),3)
+            self.assertEqual(len(plan['options']),1)
+            self.assertTrue(all(n['marks'][0]['fill']=='EECCDD' for n in plan['nodes']))
+            ref=plan['options'][0]['id']
+            edit={'0':dict(source=ref,display='Feature input',tone='cool',shape='round')}
+            updated=self.client.post('/generate',json=dict(body,edits=edit)).json
+            self.assertEqual(updated['edges'],plan['edges'])
+            self.assertGreater(updated['nodes'][0]['marks'][0]['r'],0)
+            self.assertNotEqual(updated['nodes'][0]['marks'][0]['fill'],'EECCDD')
+            doc=self.client.get('/pptx/'+result['ticket']+'/'+updated['version'])
+            self.assertEqual(len(Presentation(io.BytesIO(doc.data)).slides),1)
+            with ZipFile(io.BytesIO(doc.data)) as z:
+                xml=z.read('ppt/slides/slide1.xml')
+                self.assertIn(b'Feature input',xml)
+                self.assertIn(b'roundRect',xml)
+                self.assertNotIn(b'<p:pic>',xml)
+
+    @patch('ocr.engine')
+    def test_replace_reference_is_isolated(self,engine):
+        engine.return_value.return_value=([],None)
+        first=self.client.post('/search',data=dict(text='Encoder -> Decoder',pattern='architecture')).json
+        with patch('language.read',side_effect=AssertionError('second analysis')):
+            second=self.client.post('/reference',data=dict(ticket=first['ticket'],reference=self.reference_image())).json
+        for a,b in [(first,second),(second,first)]:
+            body=dict(ticket=a['ticket'],ids=[b['rows'][0]['id']])
+            self.assertEqual(self.client.post('/generate',json=body).status_code,400)
+        plan=self.client.post('/generate',json=dict(ticket=second['ticket'],ids=[second['rows'][0]['id']])).json
+        self.assertEqual(plan['edges'],first['graph']['edges'])
+
+    def test_invalid_reference(self):
+        for raw in [io.BytesIO(b'<svg/>'),io.BytesIO()]:
+            if not raw.getvalue():
+                Image.new('RGB',(600,400),'white').save(raw,'PNG')
+                raw.seek(0)
+            result=self.client.post('/search',data=dict(text='Encoder -> Decoder',reference=(raw,'bad.png')))
+            self.assertEqual(result.status_code,400)
+            self.assertIn('参考图',result.json['error'])
+
     def test_pages(self):
         ids=[]
         for page in range((len(items)+11)//12):

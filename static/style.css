@@ -119,3 +119,8 @@ dialog img{display:block;max-width:86vw;max-height:78vh;object-fit:contain}
 .origin .moduleEdit select,.origin .moduleEdit button{margin:0;padding:5px;font-size:12px;min-width:0}
 .origin .moduleEdit button{background:var(--wash);color:var(--green)}
 #origins{grid-template-columns:repeat(auto-fit,minmax(min(435px,100%),1fr))}
+.refBox{display:flex;align-items:center;gap:8px;margin:14px 0}
+#refDrop{min-height:64px;flex-direction:row;flex-wrap:wrap;gap:12px}
+#refDrop img{max-height:76px;max-width:150px}
+#switchRef{color:var(--green);font-size:14px;cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+#pick{flex-wrap:wrap}

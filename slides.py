@@ -13,7 +13,8 @@ import numpy as np
 from PIL import Image
 from pptx import Presentation
 from pptx.util import Pt
-from pptx.enum.shapes import MSO_CONNECTOR
+from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+from pptx.enum.dml import MSO_LINE_DASH_STYLE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN, MSO_AUTO_SIZE
 from pptx.dml.color import RGBColor
 from pptx.oxml.xmlchemy import OxmlElement
@@ -25,6 +26,8 @@ from library_tools import IMAGES,ROOT
 import vision
 import semantic
 import slide_brief
+import reference
+import redraw
 from source_art import extract, artwork
 from base64 import b64decode
 
@@ -42,6 +45,8 @@ def regions(file):
     with Image.open(file) as source:
         img=source.convert('RGB')
         meta=vision.load()[2].get(key) or vision.features(source)
+    measured=reference.measure(img,key,rows)
+    if measured:return measured
     sx,sy=img.width/meta['size'][0],img.height/meta['size'][1]
     pieces=[]
     for idx,(x,y,w,h) in enumerate(meta['boxes']):
@@ -103,13 +108,16 @@ def choose(graph,parts):
 
 def expand(graph, picked, parts):
     """Expand complete code blocks, sharing reference artwork when necessary."""
-    count=len(picked)
+    count=0 if all(p.get("native") for p in picked) else len(picked)
     details=graph.get('code',{}).get('modules',{})
     for p in picked:
         layers=details.get(p['name'],{}).get('layers',[])
+        if not layers and p.get('native'):
+            layers=[dict(name=s) for s in graph.get('facts',{}).get(p['name'],{}).get('steps',[])]
         if not 2<=len(layers)<=min(5,24-count):
             continue
-        mapped=choose(dict(nodes=[s['name'] for s in layers],functions={}),parts)
+        options=[r for r in parts if r['aspect']>1.15] or parts
+        mapped=choose(dict(nodes=[s['name'] for s in layers],functions={}),options)
         for region,layer in zip(mapped,layers):
             region.update(layer)
         p['layers']=mapped
@@ -132,12 +140,15 @@ def customize(picked,options,edits):
     occurrences=Counter()
     for slot,p in slots.items():
         change=edits.get(slot,{})
+        p["edited"]=slot in edits
         if not isinstance(change,dict) or change.keys()-{'source','display','shape','width','tone'}:
             raise ValueError('无法识别模块设置。')
         ref=change.get('source',source_id(p))
         if not isinstance(ref,str) or ref not in options:
             raise ValueError('该区域不属于本次勾选的候选图。')
         if ref!=source_id(p):
+            for field in ("profile","native","art","dash"):
+                p.pop(field,None)
             p.update(options[ref])
             p['weak']=False
         name=change.get('display',p['name'])
@@ -158,8 +169,9 @@ def customize(picked,options,edits):
 
 def validate_sources(plan,options):
     """Validate each rendered instance against its source, allowing reuse."""
-    if any(m['kind'] not in ('text','line') for m in plan['background']+plan['annotations']):
-        raise ValueError('存在没有来源的图形。')
+    for m in plan['background']+plan['annotations']:
+        if m['kind'] in ('text','line'):continue
+        if not redraw.verified(m,options):raise ValueError('存在没有来源的图形。')
     for p in plan['nodes']:
         refs=[p,*p.get('layers',[])]
         boxes=[m for m in p['marks'] if m['kind'] not in ('text','line')]
@@ -168,6 +180,11 @@ def validate_sources(plan,options):
         for part,box in zip(refs,boxes):
             ref=source_id(part)
             original=options.get(ref)
+            if original and original.get('native'):
+                if (any(part.get(k)!=original[k] for k in ('bounds','fill','label','ink','stroke','native'))
+                        or box!=redraw.shape(part,*(box[k] for k in ('x','y','w','h')))):
+                    raise ValueError('参考图形与所选区域不一致。')
+                continue
             if (not original or box.get('source')!=ref or box['kind']!='module'
                     or not original.get('art')
                     or any(part[k]!=original[k] for k in ('bounds','label','art','ink'))
@@ -184,11 +201,12 @@ def powerpoint(plan,items):
     notes=[TYPES[plan['pattern']]]
     deck.core_properties.title=notes[0]
 
-    def connector(shapes,a,b,color,arrow=True,width=1.8):
+    def connector(shapes,a,b,color,arrow=True,width=1.8,dash=False):
         shape=shapes.add_connector(MSO_CONNECTOR.STRAIGHT,*[Pt(c) for c in a+b])
         shape.shadow.inherit=False
         shape.line.color.rgb=RGBColor.from_string(color)
         shape.line.width=Pt(width)
+        if dash:shape.line.dash_style=MSO_LINE_DASH_STYLE.DASH
         if arrow:
             end=OxmlElement('a:tailEnd')
             end.set('type','triangle')
@@ -206,7 +224,8 @@ def powerpoint(plan,items):
         para.alignment=PP_ALIGN.CENTER
         run=para.add_run()
         run.text=t['text']
-        run.font.name='Microsoft YaHei'
+        if t.get('rotation'):shape.rotation=t['rotation']
+        run.font.name=t.get('family','Microsoft YaHei')
         run.font.size=Pt(t['font'])
         run.font.bold=t['bold']
         run.font.color.rgb=RGBColor.from_string(t['ink'])
@@ -215,7 +234,23 @@ def powerpoint(plan,items):
         if m['kind']=='text':
             return write(shapes,m)
         if m['kind']=='line':
-            return connector(shapes,m['a'],m['b'],m['color'],m['arrow'],m['weight'])
+            return connector(shapes,m['a'],m['b'],m['color'],m['arrow'],m['weight'],m.get('dash'))
+        if m['kind'] in ('frame','native'):
+            geometry=MSO_SHAPE.ROUNDED_RECTANGLE if m['r'] else MSO_SHAPE.RECTANGLE
+            shape=shapes.add_shape(geometry,*[Pt(m[k]) for k in ('x','y','w','h')])
+            shape.name='Reference '+m['source']
+            shape.shadow.inherit=False
+            if m['r']:shape.adjustments[0]=m['r']/min(m['w'],m['h'])
+            if m['fill']:
+                shape.fill.solid()
+                shape.fill.fore_color.rgb=RGBColor.from_string(m['fill'])
+            else:shape.fill.background()
+            if m['stroke']:
+                shape.line.color.rgb=RGBColor.from_string(m['stroke'])
+                shape.line.width=Pt(m['weight'])
+                if m['dash']:shape.line.dash_style=MSO_LINE_DASH_STYLE.DASH
+            else:shape.line.fill.background()
+            return
         if m['kind']!='module' or not m.get('art'):
             raise ValueError('缺少候选模块的原图，无法导出。')
         image=BytesIO(b64decode(m['art'],validate=True))
@@ -231,7 +266,8 @@ def powerpoint(plan,items):
         paint(slide.shapes,mark)
     for idx,pts in enumerate(plan['lines']):
         for i,(a,b) in enumerate(zip(pts,pts[1:])):
-            connector(slide.shapes,a,b,'216D68' if idx in plan['skips'] else '405668',i==len(pts)-2)
+            connector(slide.shapes,a,b,plan.get('lineInk') or ('216D68' if idx in plan['skips'] else '405668'),
+                      i==len(pts)-2,plan.get('weight',1.8),bool(plan.get('lineInk') and idx in plan['skips']))
     for t in plan['annotations']:
         write(slide.shapes,t)
     for p in plan['nodes']:
@@ -240,7 +276,10 @@ def powerpoint(plan,items):
         group.name=f"{p['display']} | {p['key']} #{p['box']}"
         if p.get('detail') and not plan.get('private'):
             notes.append(' · '.join(p['detail']))
-        for m in p['marks']:
+        for j,m in enumerate(p['marks']):
+            if j==p.get('panelStart'):
+                group=slide.shapes.add_group_shape()
+                group.name=p['display']+' · 细节'
             paint(group.shapes,m)
         for child in p.get('layers',[]):
             cite(child)
@@ -254,15 +293,36 @@ def powerpoint(plan,items):
 def register(app,items,credentials=None):
     cache=OrderedDict()
     lock=threading.Lock()
-    def remember(graph,rows,auth=None):
+    def remember(graph,rows,auth=None,uploaded=None):
         key=secrets.token_urlsafe(20)
         with lock:
             now=time.monotonic()
             for k in list(cache):
                 if now-cache[k]['time']>3600:cache.pop(k)
-            cache[key]=dict(time=now,graph=graph,auth=auth,designs={},mutex=threading.Lock(),ids={r['id'] for r in rows},plan=None)
+            cache[key]=dict(time=now,uploaded=uploaded,graph=graph,auth=auth,designs={},mutex=threading.Lock(),ids={r['id'] for r in rows},plan=None)
             while len(cache)>32:cache.popitem(last=False)
         return key
+
+    @app.post('/reference')
+    @tracked
+    def replace_reference():
+        state=cache.get(request.form.get('ticket',''))
+        if not state or time.monotonic()-state['time']>3600:
+            return jsonify(error='分析记录已过期，请重新提交资料。'),400
+        picture=request.files.get('reference')
+        if not picture:return jsonify(error='请选择一张参考图。'),400
+        try:
+            key='upload-'+secrets.token_hex(10)
+            report(12,'读取参考图，测量布局、模块和配色')
+            parts=reference.uploaded(picture.stream,key)
+            row=dict(id=key,title='上传的参考图',paper='',pattern=state['graph']['pattern'])
+            ticket=remember(state['graph'],[row],state['auth'],parts)
+            return jsonify(ticket=ticket,rows=[row])
+        except ValueError as exc:
+            return jsonify(error=str(exc)),400
+
+    def sources(state,key):
+        return state['uploaded'] or regions(IMAGES/items[key]['file'])
 
     @app.post('/generate')
     @tracked
@@ -280,9 +340,12 @@ def register(app,items,credentials=None):
             keys=list(dict.fromkeys(keys))
             for index,k in enumerate(keys):
                 report(8+44*index/len(keys),f'识别原图文字与模块边界 · 第 {index+1}/{len(keys)} 张')
-                parts.extend(regions(IMAGES/items[k]['file']))
+                parts.extend(sources(state,k))
             report(53,f'匹配模块功能 · 已识别 {len(parts)} 个区域')
             picked=choose(state['graph'],parts)
+            profile=redraw.primary(parts)
+            if profile:
+                redraw.align(picked,parts,profile,state['graph'])
             design=slide_brief.refine(state,keys,parts,credentials)
             graph=slide_brief.apply_design(state['graph'],picked,parts,design)
             overrides=data.get('overrides',{})
@@ -302,7 +365,7 @@ def register(app,items,credentials=None):
                 expand(state['graph'],picked,parts)
             customize(picked,options,data.get('edits',{}))
             report(76,'编排'+TYPES[pattern])
-            plan=place(picked,graph['edges'],graph)
+            plan=redraw.compose(picked,graph,profile,parts) if profile else place(picked,graph['edges'],graph)
             plan.update(private=bool(state['auth']),notice=design.get('notice',''))
             if (plan['edges']!=state['graph']['edges'] or len(plan['lines'])!=len(plan['edges'])
                     or [p['name'] for p in plan['nodes']]!=state['graph']['nodes']):
@@ -310,6 +373,7 @@ def register(app,items,credentials=None):
             report(94,'核对来源并整理单页预览')
             validate_sources(plan,options)
             used={r['key'] for p in picked for r in [p,*p.get('layers',[])]}
+            used.update(m['source'].split('@')[0] for m in plan['background'] if m['kind']=='frame')
             plan['unused']=[items[k]['title'] for k in keys if k not in used]
             plan['options']=[dict(id=k,label=p['label'],key=p['key'],box=p['box']) for k,p in options.items()]
             plan['version']=secrets.token_hex(8)
@@ -331,10 +395,11 @@ def register(app,items,credentials=None):
         plan=state['plan']
         try:
             options={source_id(p):p for k in {s['key'] for s in plan['options']} if k in state['ids']
-                     for p in regions(IMAGES/items[k]['file'])}
+                     for p in sources(state,k)}
             validate_sources(plan,options)
         except ValueError as exc:
             return jsonify(error=str(exc)),400
-        return send_file(powerpoint(plan,items),download_name='inspiration_agent_'+plan['pattern']+'.pptx',
+        catalog={k:dict(title="上传的参考图",paper="") for k in state["ids"]} if state["uploaded"] else items
+        return send_file(powerpoint(plan,catalog),download_name='inspiration_agent_'+plan['pattern']+'.pptx',
                          as_attachment=True,mimetype='application/vnd.openxmlformats-officedocument.presentationml.presentation')
     return remember

@@ -9,7 +9,7 @@
 <header><div class="wrap nav"><div class="brand"><svg width="33" height="33" viewBox="0 0 34 34" fill="none" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#18584b"/><path d="M8 17h9V9h8M17 17v8h8" stroke="#b8f6cc" stroke-width="2"/><g fill="white"><rect x="5" y="14" width="7" height="7" rx="2"/><rect x="22" y="6" width="7" height="7" rx="2"/><rect x="22" y="21" width="7" height="7" rx="2"/></g></svg>Inspiration Agent</div><div class="online">本地素材库　{{ "{:,}".format(total) }} 张</div></div></header>
 <main class="wrap">
 <section id="searchView">
-<div class="intro"><h1>查找论文参考图</h1><p>选择图类型和检索方式，按任务、模型与模块查找相关论文配图。</p></div>
+<div class="intro"><h1>按参考图生成论文插图</h1><p>提供模型资料，再从图库选图或上传自己的参考图。可预览并导出一页可编辑 PPTX。</p></div>
 <form id="query">
 <div class="choices">
 <fieldset><legend>图类型</legend><div class="segments">
@@ -17,7 +17,7 @@
 <label><input type="radio" name="pattern" value="framework"><span>方法框架图</span></label>
 <label><input type="radio" name="pattern" value="pipeline"><span>流程图</span></label>
 </div></fieldset>
-<fieldset><legend>检索方式</legend><div class="segments">
+<fieldset><legend>资料来源</legend><div class="segments">
 <label><input type="radio" name="mode" value="code" checked><span>上传代码</span></label>
 <label><input type="radio" name="mode" value="document"><span>上传文档</span></label>
 <label><input type="radio" name="mode" value="text"><span>粘贴文本</span></label>
@@ -29,9 +29,13 @@
 <strong id="fileName"></strong><small id="fileHint"></small></label>
 <textarea id="text" name="text" hidden disabled required placeholder="粘贴代码、论文方法段落或模型关键词…&#10;例如：Swin Transformer 医学图像分割，编码器和解码器之间有跳跃连接" aria-label="粘贴文本"></textarea>
 </div>
+<div class="refBox">
+<label id="refDrop" class="upload"><input type="file" id="refFile" accept="image/png,image/jpeg,image/webp">
+<img id="refThumb" alt="参考图预览" hidden><strong id="refName">上传参考图（可选）</strong><small>点击、拖入或粘贴 PNG、JPG、WebP。留空则从图库检索。</small></label>
+<button type="button" id="clearRef" hidden>移除</button></div>
 <div class="local"><label><input name="deep" type="checkbox" id="deep" value="1"> 深度分析</label><small>默认在本机静态分析。启用后可选择解析模型。</small></div>
 <div id="credentials" hidden>
-<p class="notice">仅填写已配置的第三方服务专用密钥。成功获取模型后在此浏览器保留密钥 24 小时，可随时清除。深度检索发送资料摘录，首次生成每组候选图时发送绘图方案和样式参数，两步均可能计费。{% if plaintext %}<strong>当前为明文 HTTP，密钥和资料可能被截获。请勿提交敏感内容。</strong>{% endif %}</p>
+<p class="notice">仅填写已配置的第三方服务专用密钥。成功获取模型后在此浏览器保留密钥 24 小时，可随时清除。深度检索发送资料摘录，首次使用每组参考图时发送绘图方案、识别的标签和样式参数，不发送参考图文件，两步均可能计费。{% if plaintext %}<strong>当前为明文 HTTP，密钥和资料可能被截获。请勿提交敏感内容。</strong>{% endif %}</p>
 <div class="local">
 <input type="password" id="apiKey" name="api_key" aria-label="API Key" placeholder="API Key" autocomplete="off" spellcheck="false" disabled>
 <button id="fetchModels" type="button" disabled>获取模型</button>
@@ -46,7 +50,7 @@
 <div class="bar"><h2 id="heading">浏览素材</h2><span class="grow"></span>
 <select id="venue" aria-label="会议"><option value="">全部会议</option>{% for v in venues %}<option value="{{v}}">{{v|upper}}</option>{% endfor %}</select>
 </div>
-<div id="pick" hidden><button id="all">全选</button><strong id="picked"></strong><span class="grow"></span><button class="primary" disabled id="generate">生成单页 PPT　→</button><div id="buildMeter" class="meter" hidden></div></div>
+<div id="pick" hidden><label id="switchRef">改用自己的参考图<input type="file" id="refAfter" accept="image/png,image/jpeg,image/webp" hidden></label><button id="all">全选</button><strong id="picked"></strong><span class="grow"></span><button class="primary" disabled id="generate">生成单页 PPT　→</button><div id="buildMeter" class="meter" hidden></div></div>
 <div id="progress" role="status"></div>
 <div id="cards"></div>
 <div id="pages"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>

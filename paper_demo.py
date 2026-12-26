@@ -59,4 +59,5 @@ def apply_review(graph,source,review):
                  **{k:review[k] for k in ('task','innovation','method','evidence','note')})
     for name,role,phase,src,dst in review['modules']:
         graph['functions'][name]=role
-        graph['facts'][name]=dict(phase=phase,input=src,output=dst)
+        steps=review.get('steps',{}).get(name,[])
+        graph['facts'][name]=dict(phase=phase,input=src,output=dst,steps=steps[:5])

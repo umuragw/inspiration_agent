@@ -13,6 +13,10 @@ def description(graph,parts):
     refs=list(dict.fromkeys(p['key'] for p in parts))
     images=[]
     for key in refs:
+        profile=next((p['profile'] for p in parts if p['key']==key and p.get('profile')),None)
+        if profile:
+            images.append(profile)
+            continue
         row=meta.get(key,{})
         images.append(dict(layout=row.get('layout',''),size=row.get('size',[]),
                            boxes=len(row.get('boxes',[])),connections=len(row.get('links',[]))))
@@ -76,6 +80,8 @@ def apply_design(graph,picked,parts,design):
     for i,row in design.get('mapping',{}).items():
         p=options.get((row['key'],row['box']))
         if p:
+            for field in ('profile','native','art','dash'):
+                picked[i].pop(field,None)
             picked[i].update(p,preferred_width=row['width'],preferred_tone=row['tone'])
     draft=graph.get('brief',{})
     direction=design.get('direction',draft.get('direction','auto'))
