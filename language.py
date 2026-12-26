@@ -56,11 +56,36 @@ def available(key=''):
     return isinstance(key,str) and bool(re.fullmatch(r'[!-~]{1,1024}',key.strip()))
 
 
+class ModelError(ValueError):
+    """Only local, display-safe descriptions. Never interpolate provider text."""
+
+
+def service_error(error,status=None):
+    reason={400:'服务拒绝了请求参数，请检查模型和接口兼容性。',401:'密钥无效或已过期。',
+            403:'没有访问该模型的权限。',404:'服务路径或模型不可用。',408:'服务端请求超时。',
+            413:'请求体过大，请减少参考图数量或裁剪图片。',415:'服务不接受该请求格式。',
+            422:'服务无法处理请求参数。',429:'请求受限，请检查额度或稍后重试。',
+            502:'模型网关异常，请稍后重试。',503:'模型服务暂不可用。',504:'模型网关等待上游响应超时。'}
+    detail=str(error).lower()[:4096]
+    message=reason.get(status,'模型服务返回错误，请检查服务状态。')
+    if 'context_length_exceeded' in detail or 'maximum context length' in detail:
+        message='超出模型上下文长度，请减少参考图或选择上下文更长的模型。'
+    elif 'insufficient_quota' in detail:
+        message='服务报告可用额度不足。'
+    elif any(s in detail for s in ('unsupported_image','does not support image','image input is not supported','不支持图片','不支持图像')):
+        message='服务报告不支持当前图片输入，请核对模型及接口的视觉能力。'
+    elif 'image_url' in detail or 'invalid_image' in detail:
+        message='服务拒绝了图片参数，请确认接口支持 image_url 和内嵌 JPEG。'
+    raise ModelError((f'HTTP {status}。' if status else '')+message)
+
+
 def check_status(r):
     if r.status_code != 200:
-        reason={401:'密钥无效',403:'无访问权限',404:'服务或模型不可用',429:'额度不足或请求过于频繁'}.get(
-            r.status_code,'请求失败')
-        raise ValueError(f'模型服务{reason}（{r.status_code}）。请核对密钥和模型。')
+        try:
+            detail=r.json().get('error','') if r.status_code in (400,413,415,422,429) else ''
+        except (ValueError,AttributeError,requests.RequestException):
+            detail=''
+        service_error(detail,r.status_code)
 
 
 def client(key):
@@ -95,31 +120,50 @@ def list_models(key):
     raise ValueError('未获取到可用模型，请检查密钥权限。')
 
 
+def response_piece(data):
+    if data.get('error'):service_error(data['error'])
+    choices=data.get('choices')
+    if not choices:return '',False
+    choice=choices[0]
+    reason=choice.get('finish_reason')
+    if reason in ('length','max_tokens'):
+        raise ModelError('模型回复达到输出长度上限，内容被截断。请提高服务输出上限或选择支持更长输出的模型。')
+    message=choice.get('delta') or choice.get('message') or {}
+    if reason=='content_filter' or message.get('refusal'):
+        raise ModelError('服务拒绝生成本次内容，请检查输入。')
+    piece=message.get('content') or ''
+    if isinstance(piece,list):
+        piece=''.join(p['text'] for p in piece if isinstance(p,dict) and isinstance(p.get('text'),str))
+    return piece,reason=='stop'
+
+
 def completion(response,refine=False):
-    if 'application/json' in response.headers.get('Content-Type',''):
-        result=response.json()
-        return result['choices'][0]['message']['content']
+    if 'application/json' in response.headers.get('Content-Type','').lower():
+        return response_piece(response.json())[0]
     parts=[]
     for line in response.iter_lines(chunk_size=512):
-        if not line.startswith(b'data:'):
+        line=line.strip()
+        if line.startswith(b'{'):
+            payload=line
+        elif line.startswith(b'data:'):
+            payload=line[5:].strip()
+        else:
             continue
-        payload=line[5:].strip()
+        if not payload:continue
         if payload==b'[DONE]':
             return ''.join(parts)
-        data=json.loads(payload)
-        choices=data.get('choices',[])
-        if not choices:
-            continue
-        chunk=choices[0]
-        piece=chunk.get('delta',{}).get('content')
+        piece,done=response_piece(json.loads(payload))
         if piece:
             parts.append(piece)
             n=len(parts)
             if n%12==1 and not refine:
                 report(50+27*n/(n+240),f'正在整理模块作用 · 已接收 {n} 个文本片段')
-        if chunk.get('finish_reason')=='stop':
+            elif n%50==1 and refine:
+                report(60+4*n/(n+250),f'正在接收视觉排版方案 · {n} 个片段')
+        if done:
             return ''.join(parts)
-    return ''
+    # Some compatible gateways close without a [DONE] event. Validate JSON below.
+    return ''.join(parts)
 
 
 def read(text,pattern='architecture',key='',model=''):
@@ -152,16 +196,27 @@ def ask(text,instructions,key,model,refine=False):
                 check_status(response)
                 answer=completion(response,refine).strip()
         answer=re.sub(r'^\x60{3}(?:json)?\s*|\s*\x60{3}\Z','',answer,flags=re.I)
+        if not answer:
+            raise ModelError('未收到完整的模型回复，服务未返回可读取的正文。')
         if key.strip() in answer or urlsplit(url).hostname in answer:
-            raise ValueError('模型返回内容包含敏感信息，已拦截。')
-        result=json.loads(answer)
-        if refine and isinstance(result,dict) and (isinstance(result.get('assignments'),list) or isinstance(result.get('scene'),dict)):
-            return result
+            raise ModelError('模型返回内容包含敏感信息，已拦截。')
+        try:
+            result=json.loads(answer)
+        except json.JSONDecodeError:
+            raise ModelError('已收到模型回复，但 JSON 不完整或格式错误。请重试或选择支持结构化输出的模型。') from None
+        if refine:
+            if isinstance(result,dict) and (isinstance(result.get('assignments'),list) or isinstance(result.get('scene'),dict)):
+                return result
+            raise ModelError('回复中缺少排版数据（scene 或 assignments），请重新生成。')
         if (isinstance(result,dict) and isinstance(result.get('modules'),list)
                 and isinstance(result.get('edges'),list)):
             return result
-    except requests.RequestException:
-        raise ValueError('模型连接失败或超时，请检查网络或使用静态分析。') from None
-    except (json.JSONDecodeError,AttributeError,TypeError,IndexError,KeyError):
-        pass
-    raise ValueError('模型没有返回完整的分析结果，请选择支持文本对话的模型后重试。')
+    except requests.ConnectTimeout:
+        raise ModelError('连接模型服务超时（12 秒），请检查网络或服务状态。') from None
+    except (requests.exceptions.JSONDecodeError,json.JSONDecodeError,AttributeError,TypeError,IndexError,KeyError,RecursionError):
+        raise ModelError('模型接口的响应格式异常，请检查服务是否兼容 Chat Completions。') from None
+    except requests.RequestException as exc:
+        if isinstance(exc,requests.Timeout) or 'read timed out' in str(exc).lower():
+            raise ModelError('等待模型回复超时，连续 180 秒未收到数据。请稍后重试。') from None
+        raise ModelError('模型连接失败或传输中断，请检查网络或稍后重试。') from None
+    raise ModelError('模型没有返回完整的分析结果，请选择支持文本对话的模型后重试。')

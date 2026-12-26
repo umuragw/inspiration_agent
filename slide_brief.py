@@ -1,6 +1,7 @@
 """Keep the two-step design private. Only checked visual choices reach rendering."""
 from collections import Counter
 import hmac
+from time import monotonic
 import language
 import vision
 from progress import report
@@ -53,18 +54,22 @@ def refine(state,keys,parts,credentials,picked,preview):
             images=[preview(k) for k in selection]
         except (KeyError,OSError):
             raise ValueError('无法读取所选参考图，请重新选择图片。') from None
+        started=monotonic()
         report(59,'视觉模型正在比对参考图与资料中的模块')
         try:
             answer=language.refine(payload,key,model,images)
-            if not isinstance(answer.get('prompt'),str) or not answer['prompt'].strip():
-                raise ValueError('微调结果不完整。')
-            design=dict(prompt=answer['prompt'][:2200],mapping={},scene=answer.get('scene'))
+            # Rendering uses the structured data. Missing prose is harmless.
+            scene=answer.get('scene')
+            if not isinstance(scene,dict) or not isinstance(scene.get('slots'),list) or not scene['slots']:
+                scene=None
+            design=dict(mapping={},scene=scene)
             if answer.get('direction') in ('horizontal','vertical'):
                 design['direction']=answer['direction']
             names=graph['nodes']
             if isinstance(answer.get('focus'),list):
                 design['focus']=[names[i] for i in answer['focus'] if type(i)==int and 0<=i<len(names)][:3]
-            for row in (answer.get('assignments') or []):
+            rows=answer.get('assignments')
+            for row in rows if isinstance(rows,list) else []:
                 if not isinstance(row,dict):
                     continue
                 i,j=row.get('node'),row.get('region')
@@ -75,9 +80,11 @@ def refine(state,keys,parts,credentials,picked,preview):
                     width=row.get('width') if row.get('width') in (85,100,105) else 100,
                     tone=row.get('tone') if row.get('tone') in TONES else 'auto')
             if not design['mapping'] and not design.get('scene'):
-                raise ValueError('没有有效的样式映射。')
+                raise language.ModelError('模型未返回可用的模块映射或布局坐标，请重新生成。')
+        except language.ModelError as exc:
+            raise ValueError(f'视觉排版失败（{monotonic()-started:.1f} 秒，{len(images)} 张参考图）。{exc}') from None
         except (ValueError,TypeError,AttributeError):
-            raise ValueError('视觉排版失败，已停止生成。请确认模型支持图片输入，检查服务连接后重试。') from None
+            raise ValueError('视觉排版失败。无法解析模型返回的排版字段，请重新生成。') from None
         state['designs'][selection]=design
         return design
 

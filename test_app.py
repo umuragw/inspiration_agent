@@ -603,6 +603,49 @@ class WebTests(unittest.TestCase):
                 with ZipFile(io.BytesIO(doc.data)) as z:
                     self.assertIn(b'Activation',z.read('ppt/slides/slide1.xml'))
 
+    @patch.dict('os.environ',{'IA_MODEL_BASE_URL':'https://models.example'})
+    @patch('language.requests.Session.post')
+    def test_visual_stream_variants(self,post):
+        import language
+        response=post.return_value.__enter__.return_value
+        response.status_code=200
+        response.headers={}
+        def run():return language.refine({'figures':[{}]},'test-key','V',['data:image/jpeg;base64,TEST'])
+        expected={'assignments':[{'node':0,'region':0}]}
+        body=json.dumps(expected)
+        def chunk(text):return b'data: '+json.dumps(dict(choices=[dict(delta=dict(content=text))])).encode()
+        response.iter_lines.return_value=[chunk(body[:6]),chunk(body[6:])]
+        self.assertEqual(run(),expected)
+        response.iter_lines.return_value=[chunk(body[:-1])]
+        with self.assertRaisesRegex(language.ModelError,'JSON'):run()
+        response.iter_lines.return_value=[b'data: {"choices":[{"finish_reason":"length"}]}']
+        with self.assertRaisesRegex(language.ModelError,'截断'):run()
+        response.headers={'Content-Type':'application/json'}
+        response.json.return_value=dict(choices=[dict(message=dict(content=[dict(type='text',text=body)]))])
+        self.assertEqual(run(),expected)
+
+    @patch.dict('os.environ',{'IA_MODEL_BASE_URL':'https://models.example'})
+    @patch('language.requests.Session.post')
+    def test_visual_error_privacy(self,post):
+        import language,slide_brief,threading
+        response=post.return_value.__enter__.return_value
+        graph=dict(nodes=['A'],edges=[],functions={},brief={},pattern='architecture')
+        state=dict(auth=('h','V'),graph=graph,mutex=threading.Lock(),designs={})
+        p=dict(source_sample(),key='k',box=0,label='A')
+        args=(state,['k'],[p],lambda:('h','test-private-key'),[],lambda k:'data:image/jpeg;base64,TEST')
+        for status,body,expected in [(400,'does not support image','不支持'),(429,'quota','HTTP 429'),
+                                     (504,'timeout','HTTP 504'),(200,'invalid_image','图片参数')]:
+            response.status_code=status
+            response.headers={'Content-Type':'application/json'}
+            response.json.return_value={'error':{'message':body+' test-private-key models.example PRIVATE_PAPER'}}
+            with self.assertRaisesRegex(ValueError,expected) as error:slide_brief.refine(*args)
+            self.assertNotRegex(str(error.exception),'test-private-key|models.example|PRIVATE_PAPER')
+            self.assertIn('1 张参考图',str(error.exception))
+        post.side_effect=language.requests.ConnectionError('Read timed out: PRIVATE_PAPER')
+        with self.assertRaisesRegex(ValueError,'180 秒') as error:slide_brief.refine(*args)
+        self.assertNotIn('PRIVATE_PAPER',str(error.exception))
+        self.assertFalse(state['designs'])
+
     def test_required_reference(self):
         import slide_brief, threading
         graph=dict(nodes=['A'],edges=[],functions={},brief={},pattern='architecture')
@@ -611,7 +654,7 @@ class WebTests(unittest.TestCase):
         def request_image(key):
             self.assertEqual(key,'k')
             return 'data:image/jpeg;base64,TEST'
-        with patch('language.refine',side_effect=[ValueError(),dict(prompt='ok',assignments=[dict(node=0,region=0)])]) as refine:
+        with patch('language.refine',side_effect=[ValueError(),dict(assignments=[dict(node=0,region=0)])]) as refine:
             args=(state,['k'],[p],lambda:('h','fake'),[],request_image)
             with self.assertRaisesRegex(ValueError,'视觉排版失败'):
                 slide_brief.refine(*args)
