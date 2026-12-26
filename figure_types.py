@@ -1,5 +1,6 @@
 """Type-specific compositions. Backgrounds and annotations never create graph nodes."""
 import math
+from collections import Counter
 import re
 
 from diagram import arrange, depth_map, label, route, units
@@ -71,7 +72,15 @@ def phase(p):
 def caption(scene,p,cx,cy,w,h):
     # Keep real source lettering colour and adapt the type size to new text.
     size=min(21,h*.58,max(14,h*p.get('text_ratio',.42)*.85))
-    text(scene,p['display'],cx,cy,w*.88,size,False,p['ink'],True)
+    value=p['display']
+    if units(value)*9>w*.88 and h>=30:
+        rows=min(3,max(2,math.ceil(units(value)*10/(w*.88))))
+        step=h*.85/rows
+        for i in range(rows):
+            piece=value[len(value)*i//rows:len(value)*(i+1)//rows].strip()
+            text(scene,piece,cx,cy+step*(i-(rows-1)/2),w*.88,min(size,step*.77),p.get('focus',False),p['ink'],True)
+        return
+    text(scene,value,cx,cy,w*.88,size,p.get('focus',False),p['ink'],True)
 
 
 def module(p,cx,cy,max_w,max_h):
@@ -245,12 +254,19 @@ def compose(nodes,links,graph):
             region.setdefault('scale',1)
         info(p,graph)
     report(81,'保留原模块样式，按资料依赖编排'+TYPES[pattern])
-    layout,paths={'architecture':network,'framework':framework,'pipeline':pipeline}[pattern](nodes,links,depth,bg)
-    if (layout=='layered' or (pattern=='pipeline' and max(depth.values())<6 and
+    direction=graph.get('direction')
+    engine={'architecture':network,'framework':framework,'pipeline':pipeline}[pattern]
+    if links and max(depth.values())<6 and not any(p.get('layers') for p in nodes):
+        if direction=='vertical' and max(Counter(depth.values()).values())<=4:
+            engine=pipeline
+        elif direction=='horizontal' and pattern=='pipeline':
+            engine=network
+    layout,paths=engine(nodes,links,depth,bg)
+    if (layout=='layered' or (engine==pipeline and max(depth.values())<6 and
             max(list(depth.values()).count(i) for i in depth.values())<=4) or
-            (pattern=='framework' and len(sections(nodes,depth))==max(depth.values())+1 and
+            (engine==framework and len(sections(nodes,depth))==max(depth.values())+1 and
              all(len({depth[p['name']] for p in group})==1 for group in sections(nodes,depth)))):
-        separate_ports(nodes,links,depth,paths,pattern=='pipeline')
+        separate_ports(nodes,links,depth,paths,engine==pipeline)
     report(89,'核对直接依赖与分支连线')
     lookup={p['name']:p for p in nodes}
     transfers={tuple(t['pair']):t['label'] for t in graph.get('transfers',[])}
@@ -283,7 +299,7 @@ def compose(nodes,links,graph):
                 continue
             text(annotations,caption,cx,cy,width,11,True,TEAL if skip else SUB)
             break
-    if pattern=='framework':
+    if pattern=='framework' and not graph.get('brief'):
         note=graph.get('innovation') or graph.get('method','')
         if not note or note.startswith(('class ','def ')) or units(note)>85:
             merges=[p for p in nodes if p['merge'] and p['parents']]

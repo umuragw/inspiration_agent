@@ -75,11 +75,11 @@ def pictures(upload):
     return sorted((v for v in refs if len(v['boxes'])>=2),key=lambda v:len(v['links'])+len(v['boxes'])/4,reverse=True)[:3]
 
 
-def pick_evidence(source):
+def pick_evidence(source,limit=11):
     # Score paragraphs from every section, including late method and appendix details.
     clean=re.sub(r'[ \t]+',' ',source)
     chunks=[clean[i:i+810] for i in range(0,len(clean),760)]
-    if len(chunks)<=11:return clean
+    if len(chunks)<=limit:return clean
     def priority(c):
         return min(6,len(re.findall(NOVEL,c,re.I)))*2+min(10,len(re.findall(METHOD,c,re.I)))+len(terms(c)&set(GROUPS))
     scores=[priority(c) for c in chunks]
@@ -94,7 +94,7 @@ def pick_evidence(source):
             vec=semantic.embed([piece for c in batch for piece in (c[:405],c[405:])])
             for i,value in enumerate((vec@prompts.T).reshape(len(batch),-1).max(axis=1)):
                 scores[start+i]+=float(value)*16
-    chosen=sorted(range(1,len(chunks)),key=lambda i:-scores[i])[:9]
+    chosen=sorted(range(1,len(chunks)),key=lambda i:-scores[i])[:limit-2]
     return '\n'.join(chunks[i] for i in sorted({0,*chosen,len(chunks)-1}))
 
 
@@ -121,7 +121,7 @@ def code_roles(source):
 
 def extract(source,deep,pattern='architecture',api_key='',model=''):
     report(28, "筛选全文证据")
-    evidence=pick_evidence(source)
+    evidence=pick_evidence(source,28 if deep else 11)
     report(39, "识别模块与数据依赖")
     graph=analyze(source)
     if graph['nodes'] and 'forward' in source:
@@ -146,6 +146,9 @@ def extract(source,deep,pattern='architecture',api_key='',model=''):
                 value=clean_value(m.get(field),48)
                 if value and value in source:
                     facts[field]=value
+            proof=clean_value(m.get('evidence'),140)
+            if proof and proof in source:
+                facts['evidence']=proof
             graph['facts'][n]=facts
     inferred=not graph['nodes']
     if inferred:
@@ -177,6 +180,16 @@ def extract(source,deep,pattern='architecture',api_key='',model=''):
                  method=clean_value(obj.get('method')) or evidence_for(METHOD),
                  evidence=evidence_for(NOVEL) or evidence_for(METHOD),
                  reader='深度分析 · '+model if obj else '静态分析与原文摘录')
+    if deep:
+        report(80,'拟定单页构图、主干与创新模块')
+        focal=obj.get('focus',[])
+        direction=obj.get('direction')
+        graph['brief']=dict(
+            prompt=clean_value(obj.get('slide_prompt'),1800) or
+                '以输入资料为准绘制16:9单页图。突出'+graph['task']+'。'+language.FOCUS[graph['pattern']]+
+                '按真实数据流排列主干，并行分支对齐，跳连外绕，突出'+graph['innovation']+'。复用参考形状，保留变量，检查缩印可读性。',
+            direction=direction if direction in ('horizontal','vertical') else 'auto',
+            focus=[n for n in graph['nodes'] if isinstance(focal,list) and n in focal][:3])
     return graph,evidence
 
 
@@ -226,7 +239,7 @@ def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model='',review=
         score=.38*lex.get('relative',0)+.36*max(0,sim)+.13*coverage
         if topo is not None:score+=.13*topo
         if refs:score+=.27*v
-        reasons=lex.get('reasons',[])[:2]
+        reasons=[r for r in lex.get('reasons',[]) if not deep or not r.startswith('对应输入模块')][:2]
         if relevance:
             score+=relevance
             reasons.insert(0,{.85:'同任务 · 图像去噪',.64:'相关任务 · 图像恢复',
@@ -238,4 +251,22 @@ def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model='',review=
         if refs:reasons.append('插图版式相似度 %.2f'%v)
         scored.append((score,dict(row,reasons=reasons)))
     scored.sort(key=lambda pair:-pair[0])
-    return graph,[r for s,r in scored[:6] if s>=.4*scored[0][0]]
+    ranked=[r for s,r in scored if s>=.4*scored[0][0]]
+    if not graph['nodes']:
+        return graph,ranked[:6]
+    # Every selectable figure must have at least one verified reusable region.
+    from slides import regions, IMAGES
+    ready=[]
+    for i,row in enumerate(ranked[:30]):
+        report(90+6*i/min(30,len(ranked)),f'核对候选图可复用区域 · 已确认 {len(ready)} 张')
+        if info.get(row['id'],{}).get('boxes')==[]:
+            continue
+        try:
+            parts=regions(IMAGES/row['file'])
+        except (OSError,ValueError):
+            continue
+        if parts:
+            ready.append(dict(row,reasons=row['reasons']+[f'{len(parts)} 个可复用区域']))
+        if len(ready)==6:
+            break
+    return graph,ready

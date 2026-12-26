@@ -24,6 +24,7 @@ from progress import report, tracked
 from library_tools import IMAGES,ROOT
 import vision
 import semantic
+import slide_brief
 from source_art import extract, artwork
 from base64 import b64decode
 
@@ -61,10 +62,8 @@ def choose(graph,parts):
     targets=graph['nodes']
     if not targets:
         raise ValueError("资料里没有可确认的模块名。请补充含模块名的论文方法段或模型代码。")
-    if not parts:raise ValueError("所选图未能分离出可换字的完整模块，请增加其他候选图。")
+    if not parts:raise ValueError('候选图文件已变更，请重新检索。')
     if len(targets)>24:raise ValueError("模型超过单页可读容量，请仅提供要展示的主干代码或方法段。")
-    if len(parts)<len(targets):
-        raise ValueError(f"资料含 {len(targets)} 个模块，所选图只识别到 {len(parts)} 个可用模块。请增加候选图。")
     names=[n+' '+graph['functions'].get(n,'') for n in targets]
     labels=[p['label'] for p in parts]
     matrix=np.zeros((len(names),len(labels)))
@@ -93,30 +92,28 @@ def choose(graph,parts):
         resolution=min(1,(right-left)/165,(bottom-top)/56)
         proportion=min(1,p['aspect']/1.8,4/p['aspect'])
         return matrix[i,j]+.10*(p['key']==primary)+.10*resolution+.07*proportion
-    used=set()
+    used=Counter()
     mapped={}
     for i in sorted(range(len(names)),key=lambda k:-matrix[k].max()):
-        j=max((j for j in range(len(parts)) if j not in used),key=lambda j:fit(i,j))
-        used.add(j)
+        j=max(range(len(parts)),key=lambda j:fit(i,j)-.45*used[j])
+        used[j]+=1
         mapped[i]=dict(parts[j],name=targets[i],weak=bool(matrix[i,j]<.42))
     return [mapped[i] for i in range(len(targets))]
 
 
 def expand(graph, picked, parts):
-    """Allocate unused source regions to complete Sequential blocks, never partial ones."""
-    occupied = {(p['key'],p['box']) for p in picked}
-    free = [p for p in parts if (p['key'],p['box']) not in occupied]
-    details = graph.get('code',{}).get('modules',{})
+    """Expand complete code blocks, sharing reference artwork when necessary."""
+    count=len(picked)
+    details=graph.get('code',{}).get('modules',{})
     for p in picked:
-        layers = details.get(p['name'],{}).get('layers',[])
-        if not 2 <= len(layers) <= min(5,len(free),24-len(occupied)):
+        layers=details.get(p['name'],{}).get('layers',[])
+        if not 2<=len(layers)<=min(5,24-count):
             continue
-        mapped = choose(dict(nodes=[s['name'] for s in layers],functions={}),free)
-        for region, layer in zip(mapped,layers):
+        mapped=choose(dict(nodes=[s['name'] for s in layers],functions={}),parts)
+        for region,layer in zip(mapped,layers):
             region.update(layer)
-            occupied.add((region['key'],region['box']))
-        p['layers'] = mapped
-        free = [p for p in free if (p['key'],p['box']) not in occupied]
+        p['layers']=mapped
+        count+=len(mapped)
 
 
 def source_id(p):
@@ -132,9 +129,10 @@ def customize(picked,options,edits):
             slots[f'{i}.{j}']=child
     if not isinstance(edits,dict) or edits.keys()-slots.keys():
         raise ValueError('不能新增模块，请重新选择参考区域。')
+    occurrences=Counter()
     for slot,p in slots.items():
         change=edits.get(slot,{})
-        if not isinstance(change,dict) or change.keys()-{'source','display','shape','width'}:
+        if not isinstance(change,dict) or change.keys()-{'source','display','shape','width','tone'}:
             raise ValueError('无法识别模块设置。')
         ref=change.get('source',source_id(p))
         if not isinstance(ref,str) or ref not in options:
@@ -144,20 +142,22 @@ def customize(picked,options,edits):
             p['weak']=False
         name=change.get('display',p['name'])
         shape=change.get('shape','original')
-        width=change.get('width',100)
+        repeat=occurrences[ref]
+        occurrences[ref]+=1
+        tone=change.get('tone',p.get('preferred_tone','auto'))
+        width=change.get('width',p.get('preferred_width',(100,85,105)[repeat%3]))
         if (not isinstance(name,str) or not name.strip() or len(name)>64 or not name.isprintable()
-                or shape not in ('original','round','square') or width not in (85,100,105)):
+                or tone not in slide_brief.TONES or shape not in ('original','round','square') or width not in (85,100,105)):
             raise ValueError('请检查展示名称、形状和宽度。')
-        p.update(slot=slot,display=name.strip(),shape=shape,scale=width/100)
+        variant=('keep','cool','warm','mint','violet','light')[repeat%6] if tone=='auto' else tone
+        p.update(slot=slot,display=name.strip(),shape=shape,scale=width/100,
+                 tone=tone,variant=variant,repeat=repeat)
         if shape!='original':
             p['rounded']=shape=='round'
-    if len({source_id(p) for p in slots.values()})!=len(slots):
-        raise ValueError('同一个原图区域不能被多个模块占用，请更换来源。')
 
 
 def validate_sources(plan,options):
-    """Require one unique selected region per module outline, including children."""
-    used=set()
+    """Validate each rendered instance against its source, allowing reuse."""
     if any(m['kind'] not in ('text','line') for m in plan['background']+plan['annotations']):
         raise ValueError('存在没有来源的图形。')
     for p in plan['nodes']:
@@ -168,12 +168,12 @@ def validate_sources(plan,options):
         for part,box in zip(refs,boxes):
             ref=source_id(part)
             original=options.get(ref)
-            if (ref in used or not original or box.get('source')!=ref or box['kind']!='module'
+            if (not original or box.get('source')!=ref or box['kind']!='module'
                     or not original.get('art')
                     or any(part[k]!=original[k] for k in ('bounds','label','art','ink'))
                     or box['art']!=artwork(part)):
                 raise ValueError('模块来源无效，请重新选择候选图。')
-            used.add(ref)
+
 
 
 def powerpoint(plan,items):
@@ -238,7 +238,7 @@ def powerpoint(plan,items):
         cite(p)
         group=slide.shapes.add_group_shape()
         group.name=f"{p['display']} | {p['key']} #{p['box']}"
-        if p.get('detail'):
+        if p.get('detail') and not plan.get('private'):
             notes.append(' · '.join(p['detail']))
         for m in p['marks']:
             paint(group.shapes,m)
@@ -251,16 +251,16 @@ def powerpoint(plan,items):
     return buf
 
 
-def register(app,items):
+def register(app,items,credentials=None):
     cache=OrderedDict()
     lock=threading.Lock()
-    def remember(graph,rows):
+    def remember(graph,rows,auth=None):
         key=secrets.token_urlsafe(20)
         with lock:
             now=time.monotonic()
             for k in list(cache):
                 if now-cache[k]['time']>3600:cache.pop(k)
-            cache[key]=dict(time=now,graph=graph,ids={r['id'] for r in rows},plan=None)
+            cache[key]=dict(time=now,graph=graph,auth=auth,designs={},mutex=threading.Lock(),ids={r['id'] for r in rows},plan=None)
             while len(cache)>32:cache.popitem(last=False)
         return key
 
@@ -283,6 +283,8 @@ def register(app,items):
                 parts.extend(regions(IMAGES/items[k]['file']))
             report(53,f'匹配模块功能 · 已识别 {len(parts)} 个区域')
             picked=choose(state['graph'],parts)
+            design=slide_brief.refine(state,keys,parts,credentials)
+            graph=slide_brief.apply_design(state['graph'],picked,parts,design)
             overrides=data.get('overrides',{})
             if not isinstance(overrides,dict) or any(not isinstance(v,str) for v in overrides.values()):
                 raise ValueError("无效的参考模块。")
@@ -294,15 +296,14 @@ def register(app,items):
                     candidate=options.get(overrides[p['name']])
                     if not candidate:raise ValueError("选择的模块不属于本次参考图。")
                     picked[i]=dict(candidate,name=p['name'],weak=False)
-            if len({(p['key'],p['box']) for p in picked})!=len(picked):
-                raise ValueError("同一个原图区域已被其他模块使用，请换一个区域。")
             report(65,'匹配内部算子与可用参考区域')
             pattern=state['graph']['pattern']
             if pattern == 'architecture':
                 expand(state['graph'],picked,parts)
             customize(picked,options,data.get('edits',{}))
             report(76,'编排'+TYPES[pattern])
-            plan=place(picked,state['graph']['edges'],state['graph'])
+            plan=place(picked,graph['edges'],graph)
+            plan.update(private=bool(state['auth']),notice=design.get('notice',''))
             if (plan['edges']!=state['graph']['edges'] or len(plan['lines'])!=len(plan['edges'])
                     or [p['name'] for p in plan['nodes']]!=state['graph']['nodes']):
                 raise ValueError('模块或依赖与输入资料不一致。')
@@ -315,7 +316,8 @@ def register(app,items):
             state['plan']=plan
             # Send only the rendered artwork, once per reference.
             def public(obj):
-                return {k:v for k,v in obj.items() if k not in ('art','layers')}
+                keep={'key','box','label','name','bounds','slot','display','shape','scale','tone','repeat','weak','marks'}
+                return {k:v for k,v in obj.items() if k in keep}
             nodes=[dict(public(p),layers=[public(c) for c in p.get('layers',[])]) for p in picked]
             return jsonify(dict(plan,nodes=nodes))
         except ValueError as exc:

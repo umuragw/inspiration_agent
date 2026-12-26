@@ -114,7 +114,7 @@ dialog img{display:block;max-width:86vw;max-height:78vh;object-fit:contain}
 #model{max-width:100%}
 #modelStatus{display:block;margin-top:6px}
 #credentials input{max-width:100%}
-.origin .moduleEdit{display:grid;grid-template-columns:1fr 1.1fr auto;gap:6px;margin-top:8px;min-width:0}
+.origin .moduleEdit{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px;min-width:0}
 .origin .moduleEdit input{grid-column:1/-1;width:100%;min-width:0}
 .origin .moduleEdit select,.origin .moduleEdit button{margin:0;padding:5px;font-size:12px;min-width:0}
 .origin .moduleEdit button{background:var(--wash);color:var(--green)}

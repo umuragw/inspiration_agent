@@ -115,9 +115,28 @@ def extract(img, bounds, words):
                 ink=hex_color(np.median(ink,axis=0)),rounded=not bool(alpha[d,a]),
                 text_ratio=float(text_ratio),art=b64encode(stream.getvalue()).decode('ascii'))
 
+def tint_art(original,part):
+    from base64 import b64decode
+    tone=part.get('variant','keep')
+    if tone=='keep':
+        return original
+    image=np.array(Image.open(BytesIO(b64decode(original))).convert('RGBA'))
+    rgb=image[:,:,:3].astype(float)
+    base=np.array(list(bytes.fromhex(part['fill'])))
+    # Shift only the source fill. Protect outlines, transparent corners and text contrast.
+    anchor={'cool':[109,176,231],'warm':[244,177,111],'light':[255,255,255],
+            'mint':[105,198,165],'violet':[177,146,228]}[tone]
+    weight=np.clip(1-np.max(abs(rgb-base),axis=2)/48,0,1)[:,:,None]
+    shift=(np.array(anchor)-base)*(.25 if base.mean()>135 else .13)
+    image[:,:,:3]=np.clip(rgb+weight*shift,0,255).astype('uint8')
+    buf=BytesIO()
+    Image.fromarray(image).save(buf,format='PNG')
+    return b64encode(buf.getvalue()).decode('ascii')
+
+
 def artwork(part):
     """Keep the exact cutout by default. Manual corner edits warp its own rim."""
-    original=part['art']
+    original=tint_art(part['art'],part)
     mode=part.get('shape','original')
     if mode=='original':
         return original

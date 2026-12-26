@@ -16,6 +16,7 @@ from slides import register
 from progress import report, tracked
 import language
 import paper_demo
+import key_session
 from library_tools import ROOT, INDEX, IMAGES
 from word_reader import read_word
 
@@ -35,12 +36,14 @@ for f in labels.glob("*.json"):
         ocr_text[f.stem] = " ".join(row[4] for row in json.loads(f.read_bytes()))
 searcher = Search(items.values(), ocr_text)
 cache_lock = Lock()
-remember = register(app, items)
+remember = register(app,items,lambda: current_handle())
 
 
 @app.after_request
 def headers(response):
     response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'"
+    if request.method=='POST':
+        response.headers['Cache-Control']='no-store'
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
@@ -55,31 +58,64 @@ def home():
     return render_template("index.html", total=len(items),demo=paper_demo.title(),plaintext=language.unencrypted(), venues=sorted({r["venue"] for r in items.values()}))
 
 
-# Short-lived model lists are bound to the service and the requesting key.
+# Model lists are scoped to the service and key.
 model_lists = OrderedDict()
 model_secret = secrets.token_bytes(32)
 
 
-def check_client(key):
+def check_origin():
     if request.headers.get('Origin') not in (None,request.host_url.rstrip('/')) or request.headers.get('Sec-Fetch-Site')=='cross-site':
         raise ValueError('请从本机页面提交。')
+
+
+def check_client(key):
+    check_origin()
     if not language.available(key):
         raise ValueError('请填写此服务的专用 API Key。')
     return hmac.digest(model_secret,(language.base_url()+'\n'+key.strip()).encode(),'sha256')
 
 
-@app.post('/models')
-def models():
-    key = request.form.get('api_key','')
-    try:
-        handle = check_client(key)
-        names = language.list_models(key)
+def current_handle():
+    check_origin()
+    saved=key_session.read(language.base_url())
+    if not saved:
+        raise ValueError('密钥已过期。')
+    return check_client(saved['key']),saved['key']
+
+
+def allowed_models(key,refresh=False):
+    handle=check_client(key)
+    with cache_lock:
+        expires,names=model_lists.get(handle,(0,[]))
+    if refresh or time.monotonic()>=expires:
+        names=language.list_models(key)
         with cache_lock:
-            model_lists[handle] = (time.monotonic()+900, set(names))
+            model_lists[handle]=(time.monotonic()+key_session.TTL,names)
             model_lists.move_to_end(handle)
             while len(model_lists)>32:
                 model_lists.popitem(last=False)
-        return jsonify(models=names),200,{'Cache-Control':'no-store'}
+    return names
+
+
+@app.post('/models')
+def models():
+    try:
+        check_origin()
+        action=request.form.get('action','fetch')
+        if action=='clear':
+            return key_session.clear(jsonify(models=[]))
+        key=request.form.get('api_key','').strip()
+        endpoint=language.base_url()
+        saved=key_session.read(endpoint) if not key else None
+        if not key and not saved:
+            if action=='restore':
+                return jsonify(models=[])
+            raise ValueError('请填写此服务的专用 API Key。')
+        names=allowed_models(key or saved['key'],action!='restore')
+        response=jsonify(models=names)
+        expires=saved['expires'] if saved else key_session.save(response,key,endpoint)
+        response.headers['X-Key-Expires']=str(expires)
+        return response
     except ValueError as exc:
         return jsonify(error=str(exc)),400
 
@@ -157,10 +193,20 @@ def search():
         api_key = request.form.get('api_key','') if deep else ''
         model = request.form.get('model','') if deep else ''
         if deep:
-            handle = check_client(api_key)
-            with cache_lock:
-                expires, allowed = model_lists.get(handle, (0, set()))
-            if time.monotonic()>=expires or model not in allowed:
+            check_origin()
+            if not api_key:
+                saved=key_session.read(language.base_url())
+                if not saved:
+                    raise ValueError('密钥已过期，请重新填写并获取模型。')
+                api_key=saved['key']
+                allowed=allowed_models(api_key)
+            else:
+                handle=check_client(api_key)
+                with cache_lock:
+                    expires,allowed=model_lists.get(handle,(0,[]))
+                if time.monotonic()>=expires:
+                    allowed=[]
+            if model not in allowed:
                 raise ValueError('请重新获取模型列表并选择可用的解析模型。')
         upload = request.files.get("file")
         review=None
@@ -190,8 +236,9 @@ def search():
         refs = pictures(upload) if mode=="document" else []
         graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep,api_key,model,review)
         report(97, "整理候选图与推荐理由")
-        ticket = remember(graph,rows)
-        return jsonify(graph=graph, rows=rows, ticket=ticket)
+        ticket = remember(graph,rows,(check_client(api_key),model) if deep else None)
+        public={'pattern':graph['pattern'],'reader':graph['reader']} if deep else graph
+        return jsonify(graph=public, rows=rows, ticket=ticket)
     except (ValueError, RecursionError) as exc:
         return jsonify(error=str(exc)), 400
 

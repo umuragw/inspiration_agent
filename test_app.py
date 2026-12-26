@@ -176,14 +176,15 @@ class ModelTests(unittest.TestCase):
                  for i,n in enumerate(['encoder','attention','decoder','Conv2d','ReLU','ReLU'])]
         picked = choose(g,parts)
         expand(g,picked,parts[:3])
-        self.assertFalse(any(p.get('layers') for p in picked))
+        self.assertEqual(len(picked[0]['layers']),3)
         expand(g,picked,parts)
         plan = place(picked,g['edges'],g)
         self.assertEqual(plan['layout'],'folded')
         self.assertEqual(plan['skips'],[1])
         self.assertEqual([s['name'] for s in picked[0]['layers']],['Conv2d','ReLU','ReLU'])
         all_parts = [r for p in picked for r in [p,*p.get('layers',[])]]
-        self.assertEqual(len({p['box'] for p in all_parts}),6)
+        self.assertEqual(len(all_parts),6)
+        self.assertTrue(all(p['box'] in range(6) for p in all_parts))
         deck = Presentation(powerpoint(plan,{'src':{'title':'Paper','paper':'https://example.org'}}))
         self.assertEqual(len(deck.slides),1)
         self.assertEqual(deck.slides[0].notes_slide.notes_text_frame.text.count('Paper'),6)
@@ -302,10 +303,77 @@ class WebTests(unittest.TestCase):
             response.json.return_value={'choices':[{'message':{'content':'{"modules":[],"edges":[]}'}}]}
             args.update(api_key='temporary-key')
             output=self.client.post('/search',data=args)
+            self.assertEqual(set(output.json['graph']),{'reader','pattern'})
             self.assertIn('Z',output.json['graph']['reader'])
             self.assertEqual(post.call_args.kwargs['json']['model'],'Z')
             self.assertNotIn('temporary-key',output.text)
             self.assertNotIn('models.example',output.text)
+
+    @patch.dict('os.environ',{'IA_MODEL_BASE_URL':'https://models.example'})
+    def test_private_key_expires_and_clears(self):
+        import time
+        import key_session
+        key='fake-session-secret'
+        with patch('language.list_models',return_value=['V']) as listing:
+            now=int(time.time())
+            result=self.client.post('/models',data={'api_key':key})
+            cookie=result.headers['Set-Cookie']
+            self.assertIn('HttpOnly',cookie)
+            self.assertIn('Max-Age=86400',cookie)
+            self.assertNotIn(key,cookie+result.text)
+            self.assertIsNone(app.test_client().get_cookie(key_session.COOKIE))
+            def restored():
+                return self.client.post('/models',data={'action':'restore'}).json['models']
+            with patch('key_session.time.time',return_value=now+86399):
+                self.assertEqual(restored(),['V'])
+            with patch.dict('os.environ',{'IA_MODEL_BASE_URL':'https://elsewhere.example'}):
+                self.assertEqual(restored(),[])
+            with patch('key_session.time.time',return_value=now+86405):
+                self.assertEqual(restored(),[])
+            self.assertEqual(listing.call_count,1)
+            self.client.post('/models',data={'api_key':key})
+            self.client.post('/models',data={'action':'clear'})
+            self.assertEqual(restored(),[])
+            self.assertIsNone(self.client.get_cookie(key_session.COOKIE))
+
+    @patch.dict('os.environ',{'IA_MODEL_BASE_URL':'https://models.example'})
+    @unittest.skipUnless(items,'requires library')
+    def test_private_two_pass_single_source(self):
+        row=next(iter(items.values()))
+        part=dict(source_sample(),key=row['id'],box=7,label='Encoder')
+        analysis=dict(task='Encoder',method='PRIVATE_METHOD',slide_prompt='PRIVATE_DRAFT',
+                      focus=['Decoder'],modules=[],edges=[])
+        second=dict(prompt='PRIVATE_FINAL',direction='vertical',focus=[1],
+                    assignments=[dict(node=0,region=0,width=85),dict(node=1,region=42)])
+        from app import remember
+        with patch('language.list_models',return_value=['V']),patch('language.read',return_value=analysis), \
+             patch('language.refine',return_value=second) as refine,patch('slides.regions',return_value=[part]):
+            self.client.post('/models',data={'api_key':'fake-session-secret'})
+            for pattern in ('architecture','framework','pipeline'):
+                graph,_=extract('Encoder -> Attention -> Decoder',True,pattern,'fake-session-secret','V')
+                import app as server
+                with app.test_request_context('/'):
+                    auth=(server.check_client('fake-session-secret'),'V')
+                ticket=remember(graph,[row],auth)
+                args=dict(ticket=ticket,ids=[row['id']])
+                result=self.client.post('/generate',json=args)
+                self.assertEqual(result.status_code,200,result.text[:150])
+                self.assertNotIn('PRIVATE_',result.text)
+                plan=result.json
+                self.assertEqual(plan['edges'],graph['edges'])
+                self.assertEqual([p['repeat'] for p in plan['nodes']],[0,1,2])
+                self.assertEqual(len({p['marks'][0]['art'] for p in plan['nodes']}),3)
+                self.assertEqual(plan['nodes'][0]['scale'],.85)
+                self.assertTrue(plan['nodes'][1]['marks'][1]['bold'])
+                self.assertEqual(refine.call_args.args[0]['draft']['prompt'],'PRIVATE_DRAFT')
+                self.assertEqual(refine.call_args.args[0]['regions'][0]['fill'],part['fill'])
+                edited=self.client.post('/generate',json=dict(args,edits={'2':{'source':row['id']+'#7','tone':'cool'}})).json
+                self.assertEqual(edited['edges'],graph['edges'])
+                deck=self.client.get('/pptx/'+ticket+'/'+edited['version'])
+                slide=Presentation(io.BytesIO(deck.data)).slides[0]
+                self.assertNotIn('PRIVATE_',slide.notes_slide.notes_text_frame.text)
+                self.assertEqual(len([s for s in slide.shapes if hasattr(s,'shapes')]),3)
+            self.assertEqual(refine.call_count,3)
 
     def test_deep_is_explicit(self):
         with patch.dict('os.environ',{'OPENAI_API_KEY':''}),patch('language.requests.Session.post') as post:
@@ -344,7 +412,7 @@ class WebTests(unittest.TestCase):
             options={i+'#0':dict(art=ART,key=i,box=0,bounds=[1,2,30,45],label=i,fill='CCEEFF',
                           stroke='222222',rounded=True,aspect=2,ink='223344') for i in ('A','B','C')}
             picked=[dict(options[k],name=n) for k,n in [('A#0','encoder'),('B#0','decoder')]]
-            for change in [{'9':{}},{'0':{'source':'unknown#3'}},{'0':{'source':'B#0'}}]:
+            for change in [{'9':{}},{'0':{'source':'unknown#3'}}]:
                 with self.assertRaises(ValueError):
                     customize([p.copy() for p in picked],options,change)
             customize(picked,options,{'0':dict(display='输入编码',shape='square',width=85,source='C#0')})

@@ -7,38 +7,63 @@ const elem = (tag, text='', css='') => {
 let page=0,searching=false,queryVersion=0,ticket='',candidates=[],selection=new Set();
 const typeNames={architecture:'模型结构图',pipeline:'流程图',framework:'方法框架图'};
 const controls=$('query').elements;
-let modelRequest=0;
+let modelRequest=0, expiry=0, expiryTimer;
 function resetModels(){
   ++modelRequest;
   $('modelStatus').textContent='';
   $('model').replaceChildren(new Option('请选择解析模型',''));
   $('model').disabled=true;
-  $('fetchModels').disabled=!$('deep').checked||!$('apiKey').value.trim();
+  $('fetchModels').disabled=!$('deep').checked||(!expiry&&!$('apiKey').value.trim());
+  $('forgetKey').hidden=!expiry;
+  $('apiKey').placeholder=expiry?'已保存 · 输入新密钥可替换':'API Key';
+  $('apiKey').required=$('deep').checked&&!expiry;
 }
 function syncAnalysis(){
   const enabled=$('deep').checked;
-  $('credentials').hidden=!enabled;
-  $('apiKey').disabled=!enabled;
-  $('apiKey').required=$('model').required=enabled;
+  $('credentials').hidden=$('apiKey').disabled=!enabled;
+  $('model').required=enabled;
   $('apiKey').value='';
   resetModels();
+  if(enabled)requestModels('restore');
 }
 $('deep').onchange=()=>{if(paperDemo)selectMode();syncAnalysis();load();};
 $('apiKey').oninput=resetModels;
-$('fetchModels').onclick=async()=>{
+$('fetchModels').onclick=()=>requestModels('fetch');
+$('forgetKey').onclick=()=>requestModels('clear');
+$('model').onchange=()=>sessionStorage.setItem('ia_model',$('model').value);
+async function requestModels(action){
   const current=++modelRequest;
+  const key=action==='fetch'?$('apiKey').value.trim():'';
   $('fetchModels').disabled=$('model').disabled=true;
-  $('modelStatus').textContent='正在获取可用模型…';
+  $('modelStatus').textContent=action==='clear'?'正在清除…':'正在读取模型列表…';
   try{
-    const data=await get('/models',{method:'POST',body:new URLSearchParams({api_key:$('apiKey').value.trim()})});
+    const response=await fetch('/models',{method:'POST',body:new URLSearchParams({action,api_key:key})});
+    const data=await response.json();
     if(current!==modelRequest)return;
-    $('model').replaceChildren(new Option('请选择解析模型',''),...data.models.map(id=>new Option(id,id)));
+    if(!response.ok)throw Error(data.error||'读取失败');
+    $('apiKey').value='';
+    clearTimeout(expiryTimer);
+    expiry=Number(response.headers.get('X-Key-Expires'))*1000;
+    resetModels();
+    if(!expiry){
+      sessionStorage.removeItem('ia_model');
+      if(action==='clear')$('modelStatus').textContent='已清除本机密钥。';
+      return;
+    }
+    expiryTimer=setTimeout(()=>{expiry=0;resetModels();$('modelStatus').textContent='密钥已过期，请重新填写。';},Math.max(0,expiry-Date.now()));
+    $('model').append(...data.models.map(id=>new Option(id,id)));
+    const last=sessionStorage.getItem('ia_model');
+    if(!key&&data.models.includes(last))$('model').value=last;
     $('model').disabled=false;
-    $('modelStatus').textContent='获取到 '+data.models.length+' 个模型，请选择支持文本对话的模型。检索提交后会清空密钥。';
+    $('modelStatus').textContent='密钥有效至 '+new Date(expiry).toLocaleString('zh-CN')+' · 可选模型 '+data.models.length+' 个';
   }catch(e){
-    if(current===modelRequest)$('modelStatus').textContent=e.message;
-  }finally{if(current===modelRequest)$('fetchModels').disabled=false;}
-};
+    if(current===modelRequest){
+      $('modelStatus').textContent=e.message;
+      $('forgetKey').hidden=false;
+      $('fetchModels').disabled=false;
+    }
+  }
+}
 let paperDemo=false;
 function selectMode(){
   paperDemo=false;
@@ -134,7 +159,7 @@ async function load(isSearch=false, requestedPage=0){
   try{
     const form=new FormData($('query'));
     if(paperDemo){form.delete('file');form.set('example','1');}
-    if(isSearch && $('deep').checked){$('apiKey').value='';resetModels();}
+    form.delete('api_key');
     for(const [k,v] of Object.entries(filters))form.set(k,v);
     const data=isSearch?await tracked('/search',{method:'POST',body:form},$('parseMeter'),'解析资料',serial):
       await get('/browse?'+new URLSearchParams({...filters,page}));
@@ -142,7 +167,7 @@ async function load(isSearch=false, requestedPage=0){
     ticket=data.ticket||'';candidates=data.rows;
     $('heading').textContent=(isSearch?'候选':'浏览')+typeNames[filters.pattern]+' · '+(isSearch?data.rows.length:data.count);
     $('message').replaceChildren();
-    if(isSearch){$('generate').textContent='生成'+typeNames[data.graph.pattern]+'　→';describe(data.graph);$('pick').hidden=!data.rows.length;}
+    if(isSearch){$('generate').textContent='生成'+typeNames[data.graph.pattern]+'　→';if(!$('deep').checked)describe(data.graph);$('pick').hidden=!data.rows.length;}
     $('pages').hidden=isSearch||!data.count;
     $('page').textContent=(page+1)+' / '+Math.ceil((data.count||0)/12);
     $('prev').disabled=!page;$('next').disabled=(page+1)*12>=data.count;
@@ -202,7 +227,6 @@ function describe(g){
     if(text)host.append(elem('p',name+'　'+text));
   }
   if(g.evidence)host.append(elem('p','原文摘录　'+g.evidence));
-  if(g.reader.startsWith('深度分析'))host.append(elem('small','模型归纳可能有误，请结合原文核对。'));
   if(g.nodes.length){
     const more=elem('details');
     more.append(elem('summary','识别到 '+g.nodes.length+' 个模块 · 查看作用和依赖'));
@@ -287,7 +311,7 @@ function draw(plan){
   $('origins').replaceChildren();
   const parts=plan.nodes.flatMap(n=>[n,...(n.layers||[])]);
   const chosen=Object.fromEntries(parts.map(n=>[n.slot,{
-    source:n.key+'#'+n.box,display:n.display,shape:n.shape,width:Math.round(n.scale*100)
+    source:n.key+'#'+n.box,display:n.display,shape:n.shape,tone:n.tone,width:Math.round(n.scale*100)
   }]));
   for(const n of plan.nodes)n.marks.forEach(paint);
   for(const m of parts){
@@ -314,22 +338,25 @@ function draw(plan){
     }
     for(const size of [85,100,105])width.add(new Option('宽 '+size+'%',size));
     shape.value=m.shape;width.value=chosen[m.slot].width;
+    const tone=elem('select');
+    tone.setAttribute('aria-label',m.name+' 颜色');
+    for(const [value,caption] of [['auto','自动配色'],['keep','原色'],['cool','偏冷'],['warm','偏暖'],['light','浅色']])tone.add(new Option(caption,value));
+    tone.value=m.tone;
     const edit=elem('div','','moduleEdit');
-    edit.append(name,shape,width,apply);desc.append(change,edit);
+    edit.append(name,shape,width,tone,apply);desc.append(change,edit);
     const save=async()=>{
       const next=structuredClone(chosen);
-      const swap=Object.values(next).find(v=>v.source===change.value);
-      if(swap)swap.source=chosen[m.slot].source;
-      next[m.slot]={source:change.value,display:name.value,shape:shape.value,width:Number(width.value)};
+      next[m.slot]={source:change.value,tone:tone.value,display:name.value,shape:shape.value,width:Number(width.value)};
       await generate(next);
       change.value=chosen[m.slot].source;
     };
     change.onchange=apply.onclick=save;
     name.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)save();};
+    if(m.repeat)desc.append(elem('small','同一来源 · 第 '+(m.repeat+1)+' 次使用'));
     if(m.weak)desc.append(elem('small','名称相似度低，请核对'));
     box.append(pic,desc);$('origins').append(box);
   }
-  $('unused').textContent=plan.unused.length?'本次未采用的参考图　'+plan.unused.join('、'):'';
+  $('unused').textContent=[plan.notice,plan.unused.length?'本次未采用的参考图　'+plan.unused.join('、'):''].filter(Boolean).join('　');
   $('sheet').replaceChildren(svg);
   $('download').href='/pptx/'+ticket+'/'+plan.version;
   $('searchView').hidden=true;$('preview').hidden=false;window.scrollTo(0,0);

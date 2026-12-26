@@ -31,11 +31,12 @@
 </div>
 <div class="local"><label><input name="deep" type="checkbox" id="deep" value="1"> 深度分析</label><small>默认在本机静态分析。启用后可选择解析模型。</small></div>
 <div id="credentials" hidden>
-<p class="notice">仅填写已配置的第三方服务专用密钥。获取模型会发送密钥，检索还会发送资料摘录和模块名，可能产生费用。{% if plaintext %}<strong>当前为明文 HTTP，密钥和资料可能被截获。请勿提交敏感内容。</strong>{% endif %}</p>
+<p class="notice">仅填写已配置的第三方服务专用密钥。成功获取模型后在此浏览器保留密钥 24 小时，可随时清除。深度检索发送资料摘录，首次生成每组候选图时发送绘图方案和样式参数，两步均可能计费。{% if plaintext %}<strong>当前为明文 HTTP，密钥和资料可能被截获。请勿提交敏感内容。</strong>{% endif %}</p>
 <div class="local">
 <input type="password" id="apiKey" name="api_key" aria-label="API Key" placeholder="API Key" autocomplete="off" spellcheck="false" disabled>
 <button id="fetchModels" type="button" disabled>获取模型</button>
 <select id="model" name="model" aria-label="选择解析模型" disabled><option value="">请选择解析模型</option></select>
+<button type="button" class="link" id="forgetKey" hidden>清除密钥</button>
 </div><small id="modelStatus" role="status"></small>
 </div>
 <div class="actions"><button class="link" id="example" type="button" data-paper="{{ demo }}">{{ "试用 "+demo if demo else "试用示例" }}</button><button class="link" type="reset">清空</button><span class="grow"></span><button class="primary" id="submit">检索参考图　→</button></div>
@@ -55,7 +56,7 @@
 <div class="bar"><button id="back">← 返回候选</button><h2 id="previewTitle">单页预览</h2><span class="grow"></span><a class="download" id="download">导出可编辑 PPTX</a></div>
 <div id="previewMeter" class="meter" hidden></div>
 <div id="sheet"></div>
-<div class="bar"><h2>模块来源</h2><small>默认复用候选图中的模块图形，仅替换文字。连线来自输入资料。点击缩略图核对原图，可跨图交换模块。</small></div>
+<div class="bar"><h2>模块来源</h2><small>单张候选图可反复取用。同一来源可以变色、调整宽度或更换，连线由资料决定。点击缩略图核对原图。</small></div>
 <div id="origins"></div><p id="unused"></p>
 </section>
 <footer>Inspiration Agent　 /　 素材检索与排版在本机完成　 ·　 参考图版权归原作者及出版方所有</footer>
