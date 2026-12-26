@@ -7,6 +7,15 @@ const elem = (tag, text='', css='') => {
 let page=0,searching=false,queryVersion=0,ticket='',candidates=[],selection=new Set();
 const typeNames={architecture:'模型结构图',pipeline:'流程图',framework:'方法框架图'};
 const controls=$('query').elements;
+function syncGPT(){
+  $('credentials').hidden=!$('deep').checked;
+  if($('apiKey')){
+    $('apiKey').disabled=!$('deep').checked;
+    $('apiKey').required=$('deep').checked;
+    if(!$('deep').checked)$('apiKey').value='';
+  }
+}
+$('deep').onchange=()=>{syncGPT();load();};
 function selectMode(){
   const mode=controls.mode.value, textMode=mode==='text', doc=mode==='document';
   $('text').disabled=$('text').hidden=!textMode;
@@ -95,6 +104,7 @@ async function load(isSearch=false, requestedPage=0){
   $('submit').disabled=true;
   try{
     const form=new FormData($('query'));
+    if(isSearch && $('apiKey'))$('apiKey').value='';
     for(const [k,v] of Object.entries(filters))form.set(k,v);
     const data=isSearch?await tracked('/search',{method:'POST',body:form},$('parseMeter'),'解析资料',serial):
       await get('/browse?'+new URLSearchParams({...filters,page}));
@@ -102,7 +112,7 @@ async function load(isSearch=false, requestedPage=0){
     ticket=data.ticket||'';candidates=data.rows;
     $('heading').textContent=(isSearch?'候选':'浏览')+typeNames[filters.pattern]+' · '+(isSearch?data.rows.length:data.count);
     $('message').replaceChildren();
-    if(isSearch){describe(data.graph);$('pick').hidden=!data.rows.length;}
+    if(isSearch){$('generate').textContent='生成'+typeNames[data.graph.pattern]+'　→';describe(data.graph);$('pick').hidden=!data.rows.length;}
     $('pages').hidden=isSearch||!data.count;
     $('page').textContent=(page+1)+' / '+Math.ceil((data.count||0)/12);
     $('prev').disabled=!page;$('next').disabled=(page+1)*12>=data.count;
@@ -112,9 +122,11 @@ async function load(isSearch=false, requestedPage=0){
   }finally{if(serial===queryVersion)$('submit').disabled=false;}
 }
 $('query').onsubmit=e=>{e.preventDefault();load(true);};
-$('query').onreset=()=>setTimeout(()=>{$('venue').value='';selectMode();load();});
-$('venue').onchange=()=>load(searching);
-for(const radio of controls.pattern)radio.onchange=()=>load(searching);
+$('query').onreset=()=>setTimeout(()=>{$('venue').value='';syncGPT();selectMode();load();});
+// A filter change must never silently trigger another paid request.
+function filterChanged(){load(searching&&!$('deep').checked);}
+$('venue').onchange=filterChanged;
+for(const radio of controls.pattern)radio.onchange=filterChanged;
 for(const radio of controls.mode)radio.onchange=()=>{
   selectMode();load();
   if(controls.mode.value==='text')$('text').focus();
@@ -150,7 +162,7 @@ function describe(g){
     if(text)host.append(elem('p',name+'　'+text));
   }
   if(g.evidence)host.append(elem('p','原文摘录　'+g.evidence));
-  if(g.reader.startsWith('Qwen'))host.append(elem('small','本地模型归纳可能有误，请结合原文核对。'));
+  if(g.reader.startsWith('GPT'))host.append(elem('small','GPT 归纳可能有误，请结合原文核对。'));
   if(g.nodes.length){
     const more=elem('details');
     more.append(elem('summary','识别到 '+g.nodes.length+' 个模块 · 查看作用和依赖'));
@@ -186,7 +198,7 @@ async function generate(overrides){
   const ids=[...selection];
   const meter=$('preview').hidden?$('buildMeter'):$('previewMeter');
   try{
-    const plan=await tracked('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,overrides})},meter,'生成结构图',serial);
+    const plan=await tracked('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,overrides})},meter,'生成'+typeNames[controls.pattern.value],serial);
     if(serial===queryVersion)draw(plan);
   }catch(e){
     if(serial===queryVersion){
@@ -201,6 +213,7 @@ function svgNode(tag,attrs){
   return node;
 }
 function draw(plan){
+  $('previewTitle').textContent=typeNames[plan.pattern]+' · 单页预览';
   const svg=svgNode('svg',{viewBox:'0 0 960 540',role:'img','aria-label':'单页 PPT 预览'});
   function arrow(points,color='405668',width=1.8){
     const key='arrow'+color;
@@ -214,24 +227,24 @@ function draw(plan){
     const text=svgNode('text',{x:t.x,y:t.y,'dominant-baseline':'central','text-anchor':'middle','font-size':t.font,'font-weight':t.bold?700:400,fill:'#'+t.ink});
     text.textContent=t.text;svg.append(text);
   }
-  function drawBox(m,fill,height=m.h){
-    svg.append(svgNode('rect',{x:m.x,y:m.y,width:m.w,height,rx:m.rounded?Math.min(9,Math.min(m.w,height)*.16):0,fill:'#'+fill,stroke:'#'+m.stroke,'stroke-width':1.2}));
+  function paint(m){
+    if(m.kind==='text')return write(m);
+    if(m.kind==='line'){
+      if(m.arrow)return arrow([m.a,m.b],m.color,m.weight);
+      svg.append(svgNode('line',{x1:m.a[0],y1:m.a[1],x2:m.b[0],y2:m.b[1],stroke:'#'+m.color,'stroke-width':m.weight}));
+      return;
+    }
+    const attrs={fill:'#'+m.fill,stroke:m.stroke?'#'+m.stroke:'none','stroke-width':m.weight};
+    svg.append(m.kind==='oval'?svgNode('ellipse',{...attrs,cx:m.x+m.w/2,cy:m.y+m.h/2,rx:m.w/2,ry:m.h/2}):
+      svgNode('rect',{...attrs,x:m.x,y:m.y,width:m.w,height:m.h,rx:m.r}));
   }
+  plan.background.forEach(paint);
   plan.lines.forEach((line,i)=>arrow(line,plan.skips.includes(i)?'216D68':'405668'));
   plan.annotations.forEach(write);
   $('origins').replaceChildren();
   const chosen=Object.fromEntries(plan.nodes.map(n=>[n.name,n.key+'#'+n.box]));
   for(const m of plan.nodes){
-    drawBox(m,m.body||m.fill);
-    if(m.labels.length){
-      drawBox(m,m.fill,m.header);
-      m.labels.forEach(write);
-    }else write({text:m.name,x:m.cx,y:m.cy,font:m.font,ink:m.ink,bold:true});
-    let prev;
-    for(const layer of m.layers||[]){
-      if(prev)arrow([[m.cx,prev.y+prev.h],[m.cx,layer.y]],'405668',1.25);
-      drawBox(layer,layer.fill);layer.labels.forEach(write);prev=layer;
-    }
+    m.marks.forEach(paint);
     const row=candidates.find(c=>c.id===m.key);
     const box=elem('div','','origin'),pic=elem('canvas'),photo=new Image(),desc=elem('div');
     const [x,y,r,b]=m.bounds;pic.width=r-x;pic.height=b-y;pic.onclick=()=>zoom(m.key);
@@ -267,5 +280,5 @@ function draw(plan){
   $('searchView').hidden=true;$('preview').hidden=false;window.scrollTo(0,0);
 }
 $('back').onclick=()=>{$('preview').hidden=true;$('searchView').hidden=false;$('heading').scrollIntoView();};
-selectMode();
+syncGPT();selectMode();
 load();

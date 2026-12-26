@@ -29,7 +29,12 @@
 <strong id="fileName"></strong><small id="fileHint"></small></label>
 <textarea id="text" name="text" hidden disabled required placeholder="粘贴代码、论文方法段落或模型关键词…&#10;例如：Swin Transformer 医学图像分割，编码器和解码器之间有跳跃连接" aria-label="粘贴文本"></textarea>
 </div>
-<div class="local"><label><input name="deep" type="checkbox" id="deep" value="1" {% if llm %}checked{% else %}disabled{% endif %}> 本地深度分析</label><small>{% if llm %}归纳论文方法、创新点与模块作用，长文需要更长时间{% else %}未安装语言模型，使用静态分析{% endif %}</small></div>
+<div class="local"><label><input name="deep" type="checkbox" id="deep" value="1"> GPT 深度分析</label><small>{{ model }}　·　勾选后会将筛选出的文本和模块名发送至 OpenAI，可能产生 API 费用。默认使用本机静态分析。</small></div>
+<div id="credentials" class="local" hidden>
+{% if llm %}<small>使用本机已配置的 OPENAI_API_KEY</small>{% else %}
+<input type="password" id="apiKey" name="api_key" aria-label="OpenAI API Key" placeholder="OpenAI API Key" autocomplete="off" spellcheck="false" disabled>
+<small>密钥仅供本次请求使用，提交后清空。</small>{% endif %}
+</div>
 <div class="actions"><button class="link" id="example" type="button">试用示例</button><button class="link" type="reset">清空</button><span class="grow"></span><button class="primary" id="submit">检索参考图　→</button></div>
 </form>
 <div id="parseMeter" class="meter" hidden></div>
@@ -44,12 +49,12 @@
 </section>
 <dialog id="zoom"><button id="close">关闭</button><img id="big" alt="原图"></dialog>
 <section id="preview" hidden>
-<div class="bar"><button id="back">← 返回候选</button><h2>单页预览</h2><span class="grow"></span><a class="download" id="download">导出可编辑 PPTX</a></div>
+<div class="bar"><button id="back">← 返回候选</button><h2 id="previewTitle">单页预览</h2><span class="grow"></span><a class="download" id="download">导出可编辑 PPTX</a></div>
 <div id="previewMeter" class="meter" hidden></div>
 <div id="sheet"></div>
 <div class="bar"><h2>模块来源</h2><small>点击缩略图查看原图。请核对模块功能和连线。</small></div>
 <div id="origins"></div><p id="unused"></p>
 </section>
-<footer>Inspiration Agent　 /　 资料仅在本机解析　 ·　 参考图版权归原作者及出版方所有</footer>
+<footer>Inspiration Agent　 /　 素材检索与排版在本机完成　 ·　 参考图版权归原作者及出版方所有</footer>
 </main>
 </body></html>

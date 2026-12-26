@@ -119,7 +119,7 @@ def code_roles(source):
     return mapped
 
 
-def extract(source,deep):
+def extract(source,deep,pattern='architecture',api_key=''):
     report(28, "筛选全文证据")
     evidence=pick_evidence(source)
     report(39, "识别模块与数据依赖")
@@ -128,12 +128,11 @@ def extract(source,deep):
         graph['code']=code_details(source,graph['nodes'])
     mapped=code_roles(source) if 'self.' in source else {}
     obj={}
-    if deep and language.available():
-        try:
-            report(43, "准备本地深度分析")
-            obj=language.read(evidence+'\n'+' '.join(graph['nodes']))
-        except Exception as exc:
-            LOG.warning("Local reader unavailable (%s)",type(exc).__name__)
+    if deep:
+        report(43, "整理 GPT 分析材料")
+        material=evidence+'\n已识别的模块名：'+'、'.join(graph['nodes'])
+        obj=language.read(material,pattern,api_key)
+    graph.update(pattern=pattern or 'architecture', facts={}, transfers=[])
     report(79, "核对模块名称与功能")
     functions={}
     modules=obj.get('modules',[])
@@ -142,15 +141,30 @@ def extract(source,deep):
         n=clean_value(m.get('name'),64)
         if n and n in source and re.search(r'[\w\u4e00-\u9fff]',n):
             functions[n]=clean_value(m.get('function'),120)
-    if not graph['nodes']:
+            facts={'phase':clean_value(m.get('phase'),20)}
+            for field in ('input','output'):
+                value=clean_value(m.get(field),48)
+                if value and value in source:
+                    facts[field]=value
+            graph['facts'][n]=facts
+    inferred=not graph['nodes']
+    if inferred:
         graph['nodes']=list(functions)[:24] or list(mapped)[:24]
-        node_set=set(graph['nodes'])
-        pairs=obj.get('edges',[])
-        for pair in pairs if isinstance(pairs,list) else []:
-            if (isinstance(pair,list) and len(pair)==2 and all(isinstance(n,str) and n in node_set for n in pair)
-                    and pair[0]!=pair[1] and pair not in graph['edges']):
-                graph['edges'].append(pair)
-        graph['note']='模型从资料归纳的依赖，需核对。' if graph['edges'] else '没有可靠的直接连接证据，预览不补画连线。'
+    node_set=set(graph['nodes'])
+    graph['facts']={n:f for n,f in graph['facts'].items() if n in node_set}
+    for edge in obj.get('edges',[]):
+        pair=[edge.get('source'),edge.get('target')] if isinstance(edge,dict) else edge
+        if (not isinstance(pair,list) or len(pair)!=2 or pair[0]==pair[1]
+                or not all(isinstance(n,str) and n in node_set for n in pair)):
+            continue
+        if inferred and pair not in graph['edges']:
+            graph['edges'].append(pair)
+        if pair in graph['edges'] and isinstance(edge,dict):
+            caption=clean_value(edge.get('label'),32)
+            if caption and caption in source:
+                graph['transfers'].append(dict(pair=pair,label=caption))
+    if inferred:
+        graph['note']='GPT 从资料归纳的依赖，需核对。' if graph['edges'] else '没有可靠的直接连接证据，预览不补画连线。'
     graph['functions']={}
     for name in graph['nodes']:
         keys=terms(name)
@@ -162,12 +176,12 @@ def extract(source,deep):
     graph.update(task=clean_value(obj.get('task'),100),innovation=(clean_value(obj.get('innovation')) or evidence_for(NOVEL)) if re.search(NOVEL,source,re.I) else '',
                  method=clean_value(obj.get('method')) or evidence_for(METHOD),
                  evidence=evidence_for(NOVEL) or evidence_for(METHOD),
-                 reader='Qwen3 本地分析' if obj else '静态分析与原文摘录')
+                 reader='GPT 深度分析 · '+language.MODEL if obj else '静态分析与原文摘录')
     return graph,evidence
 
 
-def retrieve(searcher,source,pattern,venue,refs,deep):
-    graph,evidence=extract(source,deep)
+def retrieve(searcher,source,pattern,venue,refs,deep,api_key=''):
+    graph,evidence=extract(source,deep,pattern,api_key)
     functions=' '.join(graph['functions'].values())
     focus=' '.join([graph['task'],graph['innovation'],graph['method'],functions])
     phrases=[s for s in [evidence[:500],focus[:530],functions[:400],graph['method']] if s.strip()]

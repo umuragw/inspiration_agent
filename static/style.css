@@ -108,3 +108,5 @@ dialog img{display:block;max-width:86vw;max-height:78vh;object-fit:contain}
 #buildMeter{flex-basis:100%;margin:0;border:0;padding:0 0 4px}
 #previewMeter{position:sticky;top:8px;z-index:3;box-shadow:0 4px 16px #18372c10}
 #download[aria-disabled=true]{opacity:.5;pointer-events:none}
+#apiKey{font:inherit;min-width:min(100%,290px);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+#apiKey:focus{outline:2px solid #7eb79d}

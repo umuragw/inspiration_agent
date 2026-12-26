@@ -47,7 +47,7 @@ def too_large(error):
 
 @app.get("/")
 def home():
-    return render_template("index.html", total=len(items),llm=language.available(), venues=sorted({r["venue"] for r in items.values()}))
+    return render_template("index.html", total=len(items),llm=language.available(),model=language.MODEL, venues=sorted({r["venue"] for r in items.values()}))
 
 
 def original(key):
@@ -120,6 +120,12 @@ def search():
     try:
         text = request.form.get("text", "").strip()
         deep = request.form.get("deep") == "1"
+        api_key = request.form.get('api_key','') if deep else ''
+        if deep:
+            if request.headers.get('Origin') not in (None,request.host_url.rstrip('/')) or request.headers.get('Sec-Fetch-Site')=='cross-site':
+                raise ValueError('请从本机页面提交 GPT 分析。')
+            if not language.available(api_key):
+                raise ValueError('请填写 OpenAI API Key，或取消勾选 GPT 深度分析。')
         upload = request.files.get("file")
         has_file = bool(upload and upload.filename)
         mode = request.form.get("mode")
@@ -141,7 +147,7 @@ def search():
             raise ValueError("请粘贴文本或提供有可读内容的文件。")
         report(18, "定位文档插图" if mode=="document" else "整理输入文本")
         refs = pictures(upload) if mode=="document" else []
-        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep)
+        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep,api_key)
         report(97, "整理候选图与推荐理由")
         ticket = remember(graph,rows)
         return jsonify(graph=graph, rows=rows, ticket=ticket)

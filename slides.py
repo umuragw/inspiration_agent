@@ -1,8 +1,6 @@
 """Compose a one-page editable presentation from identified reference regions only."""
 from collections import OrderedDict
 from io import BytesIO
-from diagram import place
-from progress import report, tracked
 import re
 import secrets
 import threading
@@ -21,9 +19,15 @@ from pptx.dml.color import RGBColor
 from pptx.oxml.xmlchemy import OxmlElement
 
 from analysis_model import terms
+from figure_types import TYPES, compose
+from progress import report, tracked
 from library_tools import IMAGES,ROOT
 import vision
 import semantic
+
+
+def place(nodes,links,graph=None):
+    return compose(nodes,links,{'pattern':'architecture',**(graph or {}),'edges':links})
 
 
 def rgb(color):
@@ -117,7 +121,8 @@ def powerpoint(plan,items):
     deck.slide_width=Pt(960)
     deck.slide_height=Pt(540)
     slide=deck.slides.add_slide(deck.slide_layouts[6])
-    notes=[]
+    notes=[TYPES[plan['pattern']]]
+    deck.core_properties.title=notes[0]
 
     def connector(shapes,a,b,color,arrow=True,width=1.8):
         shape=shapes.add_connector(MSO_CONNECTOR.STRAIGHT,*[Pt(c) for c in a+b])
@@ -146,23 +151,31 @@ def powerpoint(plan,items):
         run.font.bold=t['bold']
         run.font.color.rgb=RGBColor.from_string(t['ink'])
 
-    def box(shapes,p,fill,header=False):
-        kind=MSO_SHAPE.ROUNDED_RECTANGLE if p['rounded'] else MSO_SHAPE.RECTANGLE
-        shape=shapes.add_shape(kind,Pt(p['x']),Pt(p['y']),Pt(p['w']),Pt(p['header'] if header else p['h']))
-        if p['rounded']:
-            shape.adjustments[0]=min(.16,9/min(p['w'],p['header'] if header else p['h']))
-        shape.name=p['name']+' | '+p['key']+' #'+str(p['box'])
+    def paint(shapes,m):
+        if m['kind']=='text':
+            return write(shapes,m)
+        if m['kind']=='line':
+            return connector(shapes,m['a'],m['b'],m['color'],m['arrow'],m['weight'])
+        oval=m['kind']=='oval'
+        kind=MSO_SHAPE.OVAL if oval else MSO_SHAPE.ROUNDED_RECTANGLE if m['r'] else MSO_SHAPE.RECTANGLE
+        shape=shapes.add_shape(kind,*[Pt(m[k]) for k in ('x','y','w','h')])
+        if m['r'] and not oval:
+            shape.adjustments[0]=m['r']/min(m['w'],m['h'])
         shape.shadow.inherit=False
         shape.fill.solid()
-        shape.fill.fore_color.rgb=RGBColor.from_string(fill)
-        shape.line.color.rgb=RGBColor.from_string(p['stroke'])
-        shape.line.width=Pt(1.2)
-        return shape
+        shape.fill.fore_color.rgb=RGBColor.from_string(m['fill'])
+        if m['stroke']:
+            shape.line.color.rgb=RGBColor.from_string(m['stroke'])
+            shape.line.width=Pt(m['weight'])
+        else:
+            shape.line.fill.background()
 
     def cite(p):
         row=items[p['key']]
         notes.append(f"{p['name']} ← {p['label']} | {row['title']} | {row['paper']} | {p['bounds']}")
 
+    for mark in plan['background']:
+        paint(slide.shapes,mark)
     for idx,pts in enumerate(plan['lines']):
         for i,(a,b) in enumerate(zip(pts,pts[1:])):
             connector(slide.shapes,a,b,'216D68' if idx in plan['skips'] else '405668',i==len(pts)-2)
@@ -170,24 +183,12 @@ def powerpoint(plan,items):
         write(slide.shapes,t)
     for p in plan['nodes']:
         cite(p)
-        if not p['labels']:
-            write(slide.shapes,dict(text=p['name'],font=p['font'],bold=True,ink=p['ink']),
-                  box(slide.shapes,p,p['fill']))
-            continue
         group=slide.shapes.add_group_shape()
-        group.name=p['name']
-        shapes=group.shapes
-        box(shapes,p,p['body'])
-        box(shapes,p,p['fill'],True)
-        for t in p['labels']:
-            write(shapes,t)
-        prev=None
+        group.name=f"{p['name']} | {p['key']} #{p['box']}"
+        for m in p['marks']:
+            paint(group.shapes,m)
         for child in p.get('layers',[]):
             cite(child)
-            if prev:
-                connector(shapes,[p['cx'],prev['y']+prev['h']],[p['cx'],child['y']],'405668',width=1.25)
-            write(shapes,child['labels'][0],box(shapes,child,child['fill']))
-            prev=child
     slide.notes_slide.notes_text_frame.text='\n'.join(notes)
     buf=BytesIO()
     deck.save(buf)
@@ -239,8 +240,10 @@ def register(app,items):
             if len({(p['key'],p['box']) for p in picked})!=len(picked):
                 raise ValueError("同一个原图区域已被其他模块使用，请换一个区域。")
             report(65,'匹配内部算子与可用参考区域')
-            expand(state['graph'],picked,parts)
-            report(76,'排列主干与并行分支')
+            pattern=state['graph']['pattern']
+            if pattern == 'architecture':
+                expand(state['graph'],picked,parts)
+            report(76,'编排'+TYPES[pattern])
             plan=place(picked,state['graph']['edges'],state['graph'])
             report(94,'核对来源并整理单页预览')
             used={r['key'] for p in picked for r in [p,*p.get('layers',[])]}
@@ -257,6 +260,7 @@ def register(app,items):
         state=cache.get(ticket)
         if not state or time.monotonic()-state['time']>3600 or not state['plan'] or state['plan']['version']!=version:
             return jsonify(error='预览已过期，请重新生成。'),404
-        return send_file(powerpoint(state['plan'],items),download_name='inspiration_agent.pptx',
+        plan=state['plan']
+        return send_file(powerpoint(plan,items),download_name='inspiration_agent_'+plan['pattern']+'.pptx',
                          as_attachment=True,mimetype='application/vnd.openxmlformats-officedocument.presentationml.presentation')
     return remember

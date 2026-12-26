@@ -192,6 +192,8 @@ def route(nodes, links):
             simple.append(pt)
         paths.append([list(pt) for pt in simple])
     return paths
+
+
 def tint(color, amount):
     return ''.join(f'{round(c*(1-amount)+255*amount):02X}' for c in bytes.fromhex(color))
 
@@ -203,119 +205,3 @@ def units(value):
 def label(text, x, y, width, size, bold=False, ink='25394A'):
     font = round(min(size, width/max(1,units(text))), 1)
     return dict(text=text,x=x,y=y,w=width,font=font,bold=bold,ink=ink)
-
-
-def decorate(p):
-    x,y,w,h = (p[k] for k in ('x','y','w','h'))
-    cx,cy = p['cx'],p['cy']
-    p['labels'] = []
-    layers = p.get('layers',[])
-    detail = p.get('detail',[])
-    if not detail and not layers:
-        p['font'] = label(p['name'],cx,cy,w-16,20)['font']
-        if p['font'] < 7:
-            raise ValueError('模块名称过长，无法在一页内清晰展示。请缩短名称。')
-        return
-    p['body'] = tint(p['fill'],.82)
-    head = min(46,h*.39,h-10-27*len(layers)) if layers else min(46,h*.39)
-    p['header'] = head
-    title = label(p['name'],cx,y+head/2,w-18,min(21,head*.54),True,p['ink'])
-    if title['font'] < 7:
-        raise ValueError('模块名称过长，无法在一页内清晰展示。请缩短名称。')
-    p['font'] = title['font']
-    p['labels'].append(title)
-    if layers:
-        step = (h-head-10)/len(layers)
-        for i,part in enumerate(layers):
-            ly = y+head+5+step*(i+.5)
-            part.update(x=x+10,y=ly-(step-11)/2,w=w-20,h=step-11)
-            caption = part['name'] + ('  ('+part['params']+')' if part['params'] else '')
-            line = label(caption,cx,ly,w-32,min(14,(step-11)*.64),True,part['ink'])
-            if line['font'] < 8:
-                line = label(part['name'],cx,ly,w-32,12,True,part['ink'])
-            part['labels'] = [line]
-        return
-    lines = []
-    for s in detail:
-        if units(s)*10 > w-16 and len(s)>8:
-            cuts = [i for i in range(1,len(s)) if s[i] in ' ,·，。' or ord(s[i])>255]
-            if cuts:
-                i = min(cuts,key=lambda i:abs(i-len(s)/2))
-                lines.extend([s[:i].strip(),s[i:].lstrip(' ,·，。')])
-                continue
-        lines.append(s)
-    keep = [s for s in lines if s and units(s)*8 <= w-16][:min(4,max(1,int((h-head-6)/14)))]
-    for i,s in enumerate(keep):
-        step = (h-head-6)/len(keep)
-        p['labels'].append(label(s,cx,y+head+3+step*(i+.5),w-16,min(15,step*.69)))
-
-
-def place(nodes, links, graph=None):
-    graph = graph or {}
-    code = graph.get('code',{})
-    title = code.get('title') or graph.get('task','')
-    if units(title)>53:
-        title = ''
-    depth = depth_map(nodes,links)
-    for p in nodes:
-        n = p['name']
-        info = code.get('modules',{}).get(n,{})
-        detail = []
-        if info.get('layers'):
-            detail.append(' → '.join(l['name'] for l in info['layers']))
-        elif info.get('op'):
-            detail.append(info['op'] + ('('+info['params']+')' if info['params'] else ''))
-        role = graph.get('functions',{}).get(n,'')
-        for r in role.split(' · '):
-            if r and r.split('.')[-1] not in (info.get('op'),n) and len(r)<=52:
-                detail.append(r.rstrip('。'))
-                break
-        if info.get('args'):
-            call = n+'('+', '.join(info['args'])+')'
-            detail.append((info['out']+' = ' if info.get('out') else '')+call)
-        p['detail'] = list(dict.fromkeys(detail))
-    mode = arrange(nodes,links,depth,64 if title else 20)
-    for p in nodes:
-        decorate(p)
-    report(85,'规划分支、汇合与跨层连线')
-    lines = route(nodes,links)
-    if mode == 'folded':
-        by_name = {p['name']:p for p in nodes}
-        for i,(a,b) in enumerate(links):
-            A,B = by_name[a],by_name[b]
-            if depth[b] != depth[a]+1 or A['cx']==B['cx'] or A['cy']==B['cy']:
-                continue
-            if A['cx'] < 480:
-                lines[i] = [[A['cx'],A['y']+A['h']],[A['cx'],B['cy']],[B['x'],B['cy']]]
-            else:
-                lines[i] = [[A['x']+A['w'],A['cy']],[B['cx'],A['cy']],[B['cx'],B['y']+B['h']]]
-    annotations = [label(title,480,34,856,24,True)] if title else []
-    skips = []
-    for i,((a,b),pts) in enumerate(zip(links,lines)):
-        skip = depth[b]>depth[a]+1
-        if skip:
-            skips.append(i)
-        mod = code.get('modules',{})
-        out = mod.get(a,{}).get('out','')
-        merge = mod.get(b,{}).get('merge')
-        if out not in mod.get(b,{}).get('inputs',[]):
-            out = ''
-        caption = ('跨层连接' + ('  ·  '+out if out else '')) if skip else out
-        if merge and skip:
-            caption = merge
-        if not caption:
-            continue
-        for (x,y),(u,v) in sorted(zip(pts,pts[1:]),key=lambda seg:-abs(seg[0][0]-seg[1][0])):
-            if abs(x-u) < units(caption)*12+18 and merge and skip:
-                caption = '跨层连接' + ('  ·  '+out if out else '')
-            if abs(x-u) < units(caption)*12+18:
-                continue
-            cx = (x+u)/2
-            width = units(caption)*12+6
-            if y<22 or any(p['x']-width/2<cx<p['x']+p['w']+width/2 and p['y']-4<y<p['y']+p['h']+23 for p in nodes):
-                continue
-            if any(abs(t['y']-(y-12)) < 18 and abs(t['x']-cx) < (t['w']+width)/2+5 for t in annotations):
-                continue
-            annotations.append(label(caption,cx,y-12,width,12,False,'216D68' if skip else '405668'))
-            break
-    return dict(nodes=nodes,lines=lines,edges=links,skips=skips,annotations=annotations,layout=mode)

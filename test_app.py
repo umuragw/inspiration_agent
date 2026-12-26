@@ -46,6 +46,53 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(g['nodes'],['Encoder'])
         self.assertEqual(g['edges'],[])
 
+    def test_gpt_stream_and_grounding(self):
+        import language
+        answer=dict(task='图像分割',method='编码并解码',innovation='',
+                    modules=[dict(name='Encoder',phase='编码',input='image',output='z',function='提取特征'),
+                             dict(name='Decoder',phase='解码',input='z',output='unknown',function='还原结果')],
+                    edges=[dict(source='Encoder',target='Decoder',label='z')])
+        with patch('language.requests.post') as post:
+            response=post.return_value.__enter__.return_value
+            response.status_code=200
+            response.iter_lines.return_value=[
+                b'data: '+json.dumps(dict(type='response.output_text.delta',delta=json.dumps(answer))).encode(),
+                b'data: {"type":"response.completed"}']
+            g,_=extract('Encoder transforms image into z. Decoder receives z.',True,'pipeline','temporary-key')
+            req=post.call_args.kwargs
+            self.assertFalse(req['json']['store'])
+            self.assertTrue(req['json']['text']['format']['strict'])
+            self.assertIn(language.FOCUS['pipeline'],req['json']['instructions'])
+            self.assertNotIn('temporary-key',str(g))
+            self.assertEqual(g['transfers'],[dict(pair=['Encoder','Decoder'],label='z')])
+            self.assertNotIn('output',g['facts']['Decoder'])
+            self.assertIn('GPT',g['reader'])
+
+    def test_gpt_failure(self):
+        import language
+        with patch('language.requests.post') as post:
+            response=post.return_value.__enter__.return_value
+            response.status_code=401
+            with self.assertRaisesRegex(ValueError,'401'):
+                language.read('example','architecture','temporary-key')
+            response.status_code=200
+            response.iter_lines.return_value=[b'data: {"type":"response.incomplete"}']
+            with self.assertRaisesRegex(ValueError,'完整'):
+                language.read('example','framework','temporary-key')
+
+    def test_layouts_do_not_invent_edges(self):
+        for pattern in ('architecture','framework','pipeline'):
+            for count in (1,4,9,24):
+                parts=[dict(name='Layer'+str(i),aspect=2,rounded=False,fill='FFFFFF',stroke='223344') for i in range(count)]
+                for connected in (False,True):
+                    edges=[[a['name'],b['name']] for a,b in zip(parts,parts[1:])] if connected else []
+                    plan=place(parts,edges,{'pattern':pattern})
+                    self.assertEqual(len(plan['lines']),len(edges))
+                    self.assertEqual(len(parts),count)
+                    for p in parts:
+                        self.assertTrue(0<=p['x']<p['x']+p['w']<=960 and 0<=p['y']<p['y']+p['h']<=540)
+                        self.assertIn(p['name'],[m.get('text') for m in p['marks']])
+
     def test_late_method(self):
         txt='Table 1. Baseline measurements. '*400 + ' We propose a new attention module with a decoder.'
         self.assertIn('We propose',pick_evidence(txt))
@@ -61,7 +108,8 @@ class ModelTests(unittest.TestCase):
         plan=place(choose(graph,parts),graph['edges'])
         prs=Presentation(powerpoint(plan,{'id':{'title':'Paper','paper':'https://example.org'}}))
         self.assertEqual(len(prs.slides),1)
-        self.assertEqual([s.text for s in prs.slides[0].shapes if s.has_text_frame],graph['nodes'])
+        groups=[g for g in prs.slides[0].shapes if hasattr(g,'shapes')]
+        self.assertEqual([s.text for g in groups for s in g.shapes if s.has_text_frame and s.text],graph['nodes'])
         self.assertIn('Paper',prs.slides[0].notes_slide.notes_text_frame.text)
 
     def test_hierarchy_and_source_coverage(self):
@@ -94,7 +142,7 @@ class ModelTests(unittest.TestCase):
     def test_route_geometry(self):
         for n in [4,7,12,24]:
             names = [str(i) for i in range(n)]
-            nodes = [dict(name=x,aspect=2) for x in names]
+            nodes = [dict(name=x,aspect=2,rounded=False,fill='FFFFFF',stroke='223344') for x in names]
             edges = [[str(i),str(i+1)] for i in range(n-1)]+[['0',str(n-1)]]
             if n == 4:
                 edges = [['0','1'],['0','2'],['1','3'],['2','3']]
@@ -179,6 +227,36 @@ class WebTests(unittest.TestCase):
         content = b"raise SystemExit\nclass Net:\n def forward(self,x): return self.decoder(self.encoder(x))"
         res = self.client.post('/search',data={'file':(io.BytesIO(content),'a.py')})
         self.assertEqual(res.json['graph']['edges'],[['encoder','decoder']])
+
+    def test_gpt_is_explicit(self):
+        with patch.dict('os.environ',{'OPENAI_API_KEY':''}),patch('language.requests.post') as post:
+            res=self.client.post('/search',data={'text':'Encoder','deep':'1'})
+            self.assertEqual(res.status_code,400)
+            res=self.client.post('/search',data={'text':'Encoder','deep':'1','api_key':'key'},
+                                 headers={'Origin':'https://unrelated.example'})
+            self.assertEqual(res.status_code,400)
+            self.client.post('/search',data={'text':'Encoder','api_key':'fake'})
+            post.assert_not_called()
+
+    @unittest.skipUnless(items, "requires a restored library")
+    def test_type_bound_to_ticket(self):
+        layouts=set()
+        for pattern in ['architecture','framework','pipeline']:
+            r=self.client.post('/search',data={'text':'Transformer Encoder -> Attention -> Decoder',
+                                               'pattern':pattern,'mode':'text'}).json
+            key=r['rows'][0]['id']
+            parts=[dict(key=key,box=i,bounds=[0,0,30,45],label=n,fill='CCEEFF',
+                        stroke='222222',rounded=True,aspect=2,ink='223344') for i,n in enumerate(r['graph']['nodes'])]
+            with patch('slides.regions',return_value=parts):
+                plan=self.client.post('/generate',json={'ticket':r['ticket'],'ids':[key],'pattern':'bogus'}).json
+            self.assertEqual(plan['pattern'],pattern)
+            layouts.add(plan['layout'])
+            doc=self.client.get('/pptx/'+r['ticket']+'/'+plan['version'])
+            self.assertIn(pattern+'.pptx',doc.headers['Content-Disposition'])
+            deck=Presentation(io.BytesIO(doc.data))
+            self.assertEqual(len(deck.slides),1)
+            self.assertEqual(len([s for s in deck.slides[0].shapes if hasattr(s,'shapes')]),3)
+        self.assertEqual(len(layouts),3)
 
     def test_pdf(self):
         with patch('app.searcher', Search(ROWS)):
