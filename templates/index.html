@@ -9,13 +9,25 @@
 <header><div class="wrap nav"><div class="brand"><svg width="33" height="33" viewBox="0 0 34 34" fill="none" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#18584b"/><path d="M8 17h9V9h8M17 17v8h8" stroke="#b8f6cc" stroke-width="2"/><g fill="white"><rect x="5" y="14" width="7" height="7" rx="2"/><rect x="22" y="6" width="7" height="7" rx="2"/><rect x="22" y="21" width="7" height="7" rx="2"/></g></svg>Inspiration Agent</div><div class="online">本地素材库　{{ "{:,}".format(total) }} 张</div></div></header>
 <main class="wrap">
 <section id="searchView">
-<div class="intro"><h1>查找模型结构图</h1><p>上传模型代码或论文，按任务和模块筛选参考图，再用原图改字、重组。</p></div>
+<div class="intro"><h1>查找论文参考图</h1><p>选择图类型和检索方式，按任务、模型与模块查找相关论文配图。</p></div>
 <form id="query">
+<div class="choices">
+<fieldset><legend>图类型</legend><div class="segments">
+<label><input type="radio" name="pattern" value="architecture" checked><span>模型结构图</span></label>
+<label><input type="radio" name="pattern" value="framework"><span>方法框架图</span></label>
+<label><input type="radio" name="pattern" value="pipeline"><span>流程图</span></label>
+</div></fieldset>
+<fieldset><legend>检索方式</legend><div class="segments">
+<label><input type="radio" name="mode" value="code" checked><span>上传代码</span></label>
+<label><input type="radio" name="mode" value="document"><span>上传文档</span></label>
+<label><input type="radio" name="mode" value="text"><span>粘贴文本</span></label>
+</div></fieldset>
+</div>
 <div class="inputs">
-<label class="upload" id="drop"><input type="file" id="file" name="file" accept=".py,.pdf,.txt,.md,.tex,.yaml,.yml,.json">
+<label class="upload" id="drop"><input type="file" id="file" name="file" required>
 <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>
-<strong id="fileName">选择文件或拖放到这里</strong><small>PY、PDF、TXT 等 · 最大 24 MB</small></label>
-<textarea id="text" name="text" placeholder="或粘贴代码、论文摘要、模型关键词…&#10;例如：Swin Transformer 医学图像分割，编码器和解码器之间有跳跃连接" aria-label="输入资料"></textarea>
+<strong id="fileName"></strong><small id="fileHint"></small></label>
+<textarea id="text" name="text" hidden disabled required placeholder="粘贴代码、论文方法段落或模型关键词…&#10;例如：Swin Transformer 医学图像分割，编码器和解码器之间有跳跃连接" aria-label="粘贴文本"></textarea>
 </div>
 <details id="routes"><summary>模块连接路径（可选）</summary>
 <textarea id="flow" name="flow" rows="3" aria-label="模块路径" placeholder="Encoder → Attention → Decoder&#10;Encoder → Decoder"></textarea><small>每行一条路径，同名节点会合并。这里的连接优先于自动解析。</small></details>
@@ -24,13 +36,12 @@
 <div id="message" role="status"></div>
 <div class="bar"><h2 id="heading">浏览素材</h2><span class="grow"></span>
 <select id="venue" aria-label="会议"><option value="">全部会议</option>{% for v in venues %}<option value="{{v}}">{{v|upper}}</option>{% endfor %}</select>
-<select id="pattern" aria-label="类型"><option value="">全部类型</option><option value="architecture">模型结构</option><option value="framework">方法框架</option><option value="pipeline">处理流程</option></select>
 </div>
 <div id="cards"></div>
 <div id="pages"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
 </section>
 <section id="editor" hidden>
-<div class="bar"><button id="back">← 返回</button><h2 id="paperTitle"></h2><span class="grow"></span><button id="undo">撤销</button><button id="save" class="primary">导出 PNG</button></div>
+<div class="bar"><button id="back">← 返回</button><h2 id="paperTitle"></h2><span class="grow"></span><button id="undo">撤销</button></div>
 <div class="studio">
 <div class="stage">
 <div class="tools"><button id="editMode" class="active">原图改字</button><button id="cropMode">框选模块</button><button id="compose">按路径重组</button><span class="grow"></span><label><input type="checkbox" id="boxes" checked> 标出文字</label></div>
@@ -42,7 +53,7 @@
 <h3>文字替换</h3><div class="tools"><button id="suggest">匹配模块名</button><button id="resetText">还原文字</button></div>
 <div id="fields"></div></aside>
 </div>
-<p>原图保留在素材库。导出前请核对文字、连线和引用许可。<a id="cite" target="_blank" rel="noopener noreferrer">查看原论文 ↗</a></p>
+<p>改动仅在当前预览中生效，素材库原图保持不变。<a id="cite" target="_blank" rel="noopener noreferrer">查看原论文 ↗</a></p>
 </section>
 <footer>Inspiration Agent　 /　 资料仅在本机解析　 ·　 参考图版权归原作者及出版方所有</footer>
 </main>

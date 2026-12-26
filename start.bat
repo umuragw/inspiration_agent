@@ -5,7 +5,7 @@ if not exist ".venv\Scripts\python.exe" (
     python -m venv .venv || goto error
 )
 set "PY=.venv\Scripts\python.exe"
-"%PY%" -c "import flask,waitress,cv2,requests,pypdf,rapidocr_onnxruntime" 2>nul
+"%PY%" -c "import flask,waitress,cv2,requests,pypdf,rapidocr_onnxruntime,olefile,defusedxml" 2>nul
 if errorlevel 1 (
     "%PY%" -m pip install -r requirements.txt || goto error
 )

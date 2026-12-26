@@ -9,7 +9,17 @@ const baseCtx=base.getContext('2d',{willReadFrequently:true});
 const emptyGraph=()=>({nodes:[],edges:[],note:'返回检索页，填写模块路径或上传代码后即可重组。'});
 let page=0, searching=false, graph=emptyGraph(), queryVersion=0, editorVersion=0;
 let current, img, fields=[], crops=new Map(), mode='edit', target, drag, active=-1, historyStack=[];
-const typeNames={architecture:'模型结构',pipeline:'处理流程',framework:'方法框架'};
+const typeNames={architecture:'模型结构图',pipeline:'流程图',framework:'方法框架图'};
+const controls=$('query').elements;
+function selectMode(){
+  const mode=controls.mode.value, textMode=mode==='text', doc=mode==='document';
+  $('text').disabled=$('text').hidden=!textMode;
+  $('drop').hidden=$('file').disabled=textMode;
+  $('file').value='';
+  $('file').accept=doc?'.doc,.docx,.pdf':'.py,.txt,.md,.tex,.yaml,.yml,.json,.cpp,.h,.cu,.js,.ts';
+  $('fileHint').textContent=(doc?'Word（DOC、DOCX）或 PDF':'PY、CPP、JS、YAML、JSON、TXT 等')+' · 最大 24 MB';
+  $('fileName').textContent=doc?'选择文档或拖放到这里':'选择代码文件或拖放到这里';
+}
 async function get(url,opts){
   const response=await fetch(url,opts);
   const data=await response.json().catch(()=>({error:'请求失败，请检查服务或素材库。'}));
@@ -35,7 +45,7 @@ function renderCards(rows){
 async function load(isSearch=false, requestedPage=0){
   const serial=++queryVersion;
   searching=isSearch; page=requestedPage;
-  const filters={venue:$('venue').value,pattern:$('pattern').value};
+  const filters={venue:$('venue').value,pattern:controls.pattern.value};
   $('message').textContent=isSearch?'正在本机解析资料…':'';
   $('submit').disabled=true;
   try{
@@ -45,22 +55,37 @@ async function load(isSearch=false, requestedPage=0){
       await get('/browse?'+new URLSearchParams({...filters,page}));
     if(serial!==queryVersion)return;
     graph=data.graph||emptyGraph();
-    $('heading').textContent=isSearch?'候选参考图 · '+data.rows.length:'浏览素材';
+    $('heading').textContent=(isSearch?'候选':'浏览')+typeNames[filters.pattern]+' · '+(isSearch?data.rows.length:data.count);
     $('message').textContent=isSearch?[graph.note,graph.edges.map(e=>e.join(' → ')).join('　/　')].filter(Boolean).join('\n'):'';
     $('pages').hidden=isSearch||!data.count;
     $('page').textContent=(page+1)+' / '+Math.ceil((data.count||0)/12);
     $('prev').disabled=!page;$('next').disabled=(page+1)*12>=data.count;
     renderCards(data.rows);
   }catch(e){
-    if(serial===queryVersion){$('message').textContent=e.message;$('cards').replaceChildren();$('pages').hidden=true;}
+    if(serial===queryVersion){$('message').textContent=e.message;$('heading').textContent='检索未完成';$('cards').replaceChildren();$('pages').hidden=true;}
   }finally{if(serial===queryVersion)$('submit').disabled=false;}
 }
 $('query').onsubmit=e=>{e.preventDefault();load(true);};
-$('query').onreset=()=>setTimeout(()=>{$('fileName').textContent='选择文件或拖放到这里';$('venue').value=$('pattern').value='';load();});
-$('venue').onchange=$('pattern').onchange=()=>load(searching);
+$('query').onreset=()=>setTimeout(()=>{$('venue').value='';$('routes').open=false;selectMode();load();});
+$('venue').onchange=()=>load(searching);
+for(const radio of controls.pattern)radio.onchange=()=>load(searching);
+for(const radio of controls.mode)radio.onchange=()=>{
+  selectMode();$('flow').value='';load();
+  if(controls.mode.value==='text')$('text').focus();
+};
 $('prev').onclick=()=>{load(false,page-1);$('heading').scrollIntoView();};
 $('next').onclick=()=>{load(false,page+1);$('heading').scrollIntoView();};
-$('file').onchange=()=>{$('fileName').textContent=$('file').files[0]?.name||'选择文件或拖放到这里';};
+$('file').onchange=()=>{
+  const f=$('file').files[0];
+  if(!f){selectMode();load();return;}
+  if(!$('file').accept.split(',').some(ext=>f.name.toLowerCase().endsWith(ext))||f.size>24*1024*1024){
+    selectMode();++queryVersion;searching=false;$('submit').disabled=false;
+    $('message').textContent='文件类型或大小不符，请选择 '+$('fileHint').textContent;
+    $('cards').replaceChildren();$('heading').textContent='请选择有效文件';$('pages').hidden=true;
+    return;
+  }
+  $('fileName').textContent=f.name;load();
+};
 $('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('dragging');};
 $('drop').ondragleave=()=>$('drop').classList.remove('dragging');
 $('drop').ondrop=e=>{
@@ -68,7 +93,7 @@ $('drop').ondrop=e=>{
   if(e.dataTransfer.files.length===1){$('file').files=e.dataTransfer.files;$('file').onchange();}
 };
 $('example').onclick=()=>{
-  $('file').value='';$('file').onchange();$('flow').value='';$('venue').value=$('pattern').value='';
+  controls.mode.value='text';selectMode();$('flow').value='';$('venue').value='';
   $('text').value='# Swin Transformer 医学图像分割 U-Net\nclass SwinUNet(nn.Module):\n    def forward(self, x):\n        a = self.encoder(x)\n        b = self.attention(a)\n        return self.decoder(b, a)';
   load(true);
 };
@@ -174,13 +199,12 @@ function paintText(f){
   baseCtx.font=Math.max(5,h*.85)+'px Arial, "Microsoft YaHei", sans-serif';
   baseCtx.fillText(f.text,x+w/2,y+h*.54,w);
 }
-function redraw(exporting=false){
+function redraw(){
   if(!img)return;
   baseCtx.fillStyle='white';baseCtx.fillRect(0,0,base.width,base.height);
   baseCtx.drawImage(img,0,0);fields.forEach(paintText);
   if(mode==='compose'){compose();return;}
   canvas.width=base.width;canvas.height=base.height;ctx.drawImage(base,0,0);
-  if(exporting)return;
   const scale=canvas.width/(canvas.clientWidth||800);
   function outline(f,color,width){
     ctx.strokeStyle=color;ctx.lineWidth=width*scale;
@@ -276,15 +300,5 @@ function compose(){
     ctx.beginPath();ctx.moveTo(u,v);ctx.lineTo(u-12,v-6);ctx.lineTo(u-12,v+6);ctx.fill();
   });
 }
-$('save').onclick=()=>{
-  if(mode==='crop'){$('hint').textContent='请先完成框选并重组，或切换到原图改字。';return;}
-  redraw(true);
-  const name=current.id+'-'+mode+'.png';
-  canvas.toBlob(blob=>{
-    if(!blob){$('hint').textContent='导出失败，请减少模块数量。';return;}
-    const link=elem('a');link.href=URL.createObjectURL(blob);link.download=name;link.click();
-    setTimeout(()=>URL.revokeObjectURL(link.href),60000);
-  },'image/png');
-  redraw();
-};
+selectMode();
 load();

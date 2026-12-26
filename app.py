@@ -8,6 +8,11 @@ from pypdf import PdfReader
 from PIL import Image
 from analysis_model import analyze, Search, terms
 from library_tools import ROOT, INDEX, IMAGES
+from word_reader import read_word
+
+CODE = {".py", ".txt", ".md", ".tex", ".yaml", ".yml", ".json", ".cpp", ".h", ".cu", ".js", ".ts"}
+DOCUMENT = {".doc", ".docx", ".pdf"}
+PATTERNS = {"architecture", "framework", "pipeline"}
 
 app = Flask(__name__)
 app.config.update(MAX_CONTENT_LENGTH=24*1024*1024, TRUSTED_HOSTS=["127.0.0.1", "localhost"])
@@ -87,8 +92,15 @@ def browse():
     return jsonify(rows=chosen[page*12:page*12+12], count=len(chosen))
 
 
-def read_file(upload):
+def read_file(upload, mode):
     ext = Path(upload.filename).suffix.lower()
+    if mode == "code" and ext not in CODE:
+        raise ValueError("请选择代码或配置文件。Word 和 PDF 请切换至「上传文档」。")
+    if mode == "document" and ext not in DOCUMENT:
+        raise ValueError("请选择 Word（DOC、DOCX）或 PDF 文档。")
+    if ext in {".doc", ".docx"}:
+        text = read_word(upload.stream, ext)
+        return re.split(r"\n\s*(?:references|参考文献)\s*\n", text, flags=re.I)[0]
     if ext == ".pdf":
         try:
             pdf = PdfReader(upload.stream)
@@ -98,8 +110,6 @@ def read_file(upload):
         if not text.strip():
             raise ValueError("没有可提取的 PDF 文本，请粘贴方法部分或模块路径。")
         return re.split(r"\n\s*(?:references|参考文献)\s*\n", text, flags=re.I)[0][:140000]
-    if ext not in {".py",".txt",".md",".tex",".yaml",".yml",".json"}:
-        raise ValueError("支持 PY、PDF、TXT、MD、TEX、YAML 和 JSON。")
     try:
         return upload.read(400000).decode("utf-8-sig")
     except UnicodeError as exc:
@@ -112,12 +122,26 @@ def search():
         text = request.form.get("text", "").strip()
         flow = request.form.get("flow", "").strip()
         upload = request.files.get("file")
-        file_text = read_file(upload) if upload and upload.filename else ""
-        source = (text + "\n" + file_text).strip()
-        if not source and not flow:
-            raise ValueError("请上传文件、粘贴内容或填写模块路径。")
-        graph = analyze(file_text if "forward" in file_text else source, flow)
-        rows = searcher.search(source + "\n" + flow, graph, request.form.get("venue"), request.form.get("pattern"))
+        has_file = bool(upload and upload.filename)
+        mode = request.form.get("mode")
+        pattern = request.form.get("pattern", "")
+        if pattern not in PATTERNS and (pattern or mode is not None):
+            raise ValueError("请先选择模型结构图、方法框架图或流程图。")
+        # Older API clients did not send a mode. Infer it only for those requests.
+        if mode is None:
+            mode = ("document" if Path(upload.filename).suffix.lower() in DOCUMENT else "code") if has_file else "text"
+        if mode == "text":
+            source = text
+        elif mode in {"code", "document"}:
+            if not has_file:
+                raise ValueError("请选择要检索的代码文件。" if mode == "code" else "请上传 Word 或 PDF 文档。")
+            source = read_file(upload, mode).strip()
+        else:
+            raise ValueError("请选择有效的检索方式。")
+        if not source:
+            raise ValueError("请粘贴文本或提供有可读内容的文件。")
+        graph = analyze(source, flow)
+        rows = searcher.search(source + "\n" + flow, graph, request.form.get("venue"), pattern)
         return jsonify(graph=graph, rows=rows)
     except (ValueError, RecursionError) as exc:
         return jsonify(error=str(exc)), 400

@@ -24,7 +24,19 @@ button.link{border:none;background:none;padding:6px}
 .grow{flex:1}
 form,article,aside,.stage{border:1px solid var(--line);background:#fff;border-radius:15px}
 form{padding:20px 22px 15px;box-shadow:0 3px 8px #132e2605;position:relative}
-.inputs,.studio{display:grid;grid-template-columns:30% 1fr;gap:18px}
+.choices,.studio{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.choices{margin-bottom:18px}
+fieldset{min-width:0;padding:0;border:none;margin:0}
+legend{padding:0;margin-bottom:7px;font-weight:600}
+.segments{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:#f0f4f2;border-radius:10px;padding:4px}
+.segments label{cursor:pointer;position:relative}
+.segments input{position:absolute;opacity:0;width:1px;height:1px}
+.segments span{display:block;border-radius:7px;text-align:center;color:#526962;padding:8px 2px}
+.segments label:hover span{background:#e1ece6}
+.segments input:checked+span{background:var(--green);color:white;font-weight:600}
+.segments input:focus-visible+span{outline:2px solid #70af8c;outline-offset:2px}
+.inputs textarea{min-height:132px}
+@media(max-width:760px){.choices{grid-template-columns:1fr;gap:12px}.segments{font-size:13px}}
 .upload,textarea{border:1px solid var(--line);border-radius:10px;min-width:0;width:100%;background:#fafbfb}
 .upload{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;cursor:pointer;min-height:132px;color:var(--green);border:dashed 1.5px #a5c0b7;background:#f6fbf8;padding:10px;overflow-wrap:anywhere}
 .upload input{position:absolute;opacity:0;width:1px;height:1px}

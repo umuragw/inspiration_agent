@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from zipfile import ZipFile
 from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -88,10 +89,49 @@ class WebTests(unittest.TestCase):
             self.assertEqual(res.json['rows'][0]['id'],'p-swinunet-f1')
 
     def test_invalid(self):
-        for name in ['bad.pdf','bad.exe','bad.py']:
+        for name in ['bad.pdf','bad.exe','bad.py','bad.docx','bad.doc']:
             response = self.client.post('/search',data={'file':(io.BytesIO(b'\xff'),'bad' + Path(name).suffix)})
             self.assertEqual(response.status_code,400)
         self.assertEqual(self.client.get('/image/not-a-key').status_code,404)
+
+    def test_docx_with_table(self):
+        buf = io.BytesIO()
+        with ZipFile(buf, "w") as archive:
+            archive.writestr("word/document.xml", '<document><p><r><t>Swin-Unet 医学图像分割</t></r></p>'
+                             '<tbl><tr><tc><p><r><t>Encoder → Decoder</t></r></p></tc></tr></tbl></document>')
+        buf.seek(0)
+        with patch('app.searcher', Search(ROWS)):
+            response = self.client.post('/search',data={'mode':'document','pattern':'architecture',
+                'file':(buf, 'paper.DOCX')})
+        self.assertEqual(response.json['graph']['edges'],[['Encoder','Decoder']])
+        self.assertEqual(response.json['rows'][0]['id'],'p-swinunet-f1')
+
+    def test_modes_and_patterns(self):
+        with patch('app.searcher', Search(ROWS)):
+            for method in ('code','document','text'):
+                for pattern in ('architecture','framework','pipeline'):
+                    data = {'mode':method, 'pattern':pattern}
+                    if method == 'code':
+                        data['file'] = (io.BytesIO(b'class Transformer: pass'), 'model.py')
+                    elif method == 'document':
+                        data['file'] = (sample_pdf(), 'a.pdf')
+                    else:
+                        data['text'] = 'Transformer'
+                    with self.subTest(mode=method, pattern=pattern):
+                        response = self.client.post('/search',data=data)
+                        self.assertEqual(response.status_code,200)
+                        self.assertEqual({r['pattern'] for r in response.json['rows']},{pattern})
+                        self.assertTrue(all(r['reasons'] for r in response.json['rows']))
+
+    def test_wrong_mode_or_pattern(self):
+        for mode, name, pattern in [('code','a.pdf','pipeline'),('document','a.py','architecture'),
+                                    ('text','a.py','other'),('bad','a.py','pipeline')]:
+            response = self.client.post('/search',data={'mode':mode,'pattern':pattern,
+                'text':'Transformer','file':(io.BytesIO(b'model'),name)})
+            self.assertEqual(response.status_code,400)
+        response = self.client.post('/search',data={'mode':'text','pattern':'framework',
+            'text':'def forward(self,x): return self.decoder(x)','file':(io.BytesIO(b'bad'),'bad.doc')})
+        self.assertEqual(response.json['graph']['nodes'],['decoder'])
 
     @unittest.skipUnless(items, "requires a restored library")
     def test_pages(self):
