@@ -169,7 +169,7 @@ function renderCards(rows){
   rows.forEach(row=>{
     const card=elem('article'), pic=elem('img'), meta=elem('div','','meta'), actions=elem('div','','actions');
     pic.src='/thumb/'+row.id;pic.alt=row.title;pic.loading='lazy';
-    const link=elem('a','原论文 ↗'), choose=elem('button','选用');
+    const link=elem('a',row.source==='template'?'模板来源 ↗':'原论文 ↗'), choose=elem('button','选用');
     link.href=row.paper;link.target='_blank';link.rel='noopener noreferrer';
     pic.onclick=()=>zoom(row.id);
     choose.hidden=!searching;choose.dataset.id=row.id;
@@ -320,6 +320,30 @@ function svgNode(tag,attrs){
   for(const [key,value] of Object.entries(attrs))node.setAttribute(key,value);
   return node;
 }
+function compare(plan,parts){
+  const picker=$('compareSelect'), ids=[...selection], current=picker.value;
+  const labels=new Map(candidates.map(r=>[r.id,r.title]));
+  picker.replaceChildren(...ids.map((key,i)=>new Option('图 '+(i+1)+' · '+labels.get(key),key)));
+  picker.hidden=ids.length===1;
+  if(ids.includes(current))picker.value=current;
+  function show(){
+    const id=picker.value, used=parts.filter(p=>p.key===id).length;
+    $('compareImage').style.aspectRatio='960 / '+(plan.height||540);
+    $('compareImage').src=sourceURL(id);
+    $('compareCaption').textContent=labels.get(id)+' · 采用 '+used+' 处模块';
+  }
+  picker.onchange=show;show();
+  $('compareImage').onclick=$('zoomRef').onclick=()=>zoom(picker.value);
+  $('compareStats').textContent=plan.nodes.length+' 个主模块 · '+(parts.length-plan.nodes.length)+' 个子层 · '+plan.edges.length+' 条模块连接';
+  const toggle=$('toggleCompare');
+  function setFull(full){
+    $('comparison').classList.toggle('full',full);
+    toggle.textContent=full?'对照参考图':'只看生成结果';
+    toggle.setAttribute('aria-expanded',String(!full));
+  }
+  if($('preview').hidden)setFull(false);
+  toggle.onclick=()=>setFull(!$('comparison').classList.contains('full'));
+}
 function draw(plan){
   $('back').textContent=direct&&!previous?'← 返回资料':'← 返回候选';
   $('previewTitle').textContent=typeNames[plan.pattern]+' · 单页预览';
@@ -350,9 +374,24 @@ function draw(plan){
       return;
     }
     if(m.kind==='native'||m.kind==='frame'){
-      svg.append(svgNode('rect',{'data-source':m.source,x:m.x,y:m.y,width:m.w,height:m.h,rx:m.r,
-        fill:m.fill?'#'+m.fill:'none',stroke:m.stroke?'#'+m.stroke:'none','stroke-width':m.weight,
-        'stroke-dasharray':m.dash?'6 4':'none'}));return;
+      const {x,y,w,h}=m, type=m.geometry, d=Math.min(w,h)*.2;
+      const props={'data-source':m.source,fill:m.fill?'#'+m.fill:'none',stroke:m.stroke?'#'+m.stroke:'none',
+        'stroke-width':m.weight,'stroke-dasharray':m.dash?'6 4':'none'};
+      const paths={
+        diamond:[[w/2,0],[w,h/2],[w/2,h],[0,h/2]],
+        hexagon:[[d,0],[w-d,0],[w,h/2],[w-d,h],[d,h],[0,h/2]],
+        parallelogram:[[d,0],[w,0],[w-d,h],[0,h]],trapezoid:[[d,0],[w-d,0],[w,h],[0,h]],
+        cube:[[d,0],[w,0],[w,h-d],[w-d,h],[0,h],[0,d]]
+      };
+      if(type==='ellipse')svg.append(svgNode('ellipse',{...props,cx:x+w/2,cy:y+h/2,rx:w/2,ry:h/2}));
+      else if(type==='can'){
+        svg.append(svgNode('path',{...props,d:'M'+x+' '+(y+d/2)+'a'+w/2+' '+d/2+' 0 0 1 '+w+' 0v'+(h-d)+'a'+w/2+' '+d/2+' 0 0 1 '+(-w)+' 0Z'}));
+        svg.append(svgNode('ellipse',{...props,cx:x+w/2,cy:y+d/2,rx:w/2,ry:d/2}));
+      }else if(paths[type]){
+        svg.append(svgNode('polygon',{...props,points:paths[type].map(([a,b])=>[x+a,y+b].join(',')).join(' ')}));
+        if(type==='cube')svg.append(svgNode('path',{...props,fill:'none',d:'M'+x+' '+(y+d)+'h'+(w-d)+'l'+d+' '+(-d)+'M'+(x+w-d)+' '+(y+d)+'v'+(h-d)}));
+      }else svg.append(svgNode('rect',{...props,x,y,width:w,height:h,rx:m.r}));
+      return;
     }
     if(!['module','image'].includes(m.kind)||!m.art)throw new Error('候选模块图像缺失，请重新生成。');
     svg.append(svgNode('image',{'data-source':m.source,href:'data:image/png;base64,'+m.art,
@@ -414,7 +453,7 @@ function draw(plan){
     box.append(pic,desc);$('origins').append(box);
   }
   $('unused').textContent=[plan.notice,plan.unused.length?'本次未采用的参考图　'+plan.unused.join('、'):''].filter(Boolean).join('　');
-  $('sheet').replaceChildren(svg);
+  $('sheet').replaceChildren(svg);compare(plan,parts);
   $('download').href='/pptx/'+ticket+'/'+plan.version;
   $('searchView').hidden=true;$('preview').hidden=false;window.scrollTo(0,0);
 }

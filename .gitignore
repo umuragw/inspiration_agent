@@ -11,3 +11,4 @@ Thumbs.db
 
 models/
 library/*.npz
+library/templates/*.pptx

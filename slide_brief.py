@@ -23,7 +23,7 @@ def description(graph,parts,picked,refs):
     regions=[]
     for i,p in enumerate(parts):
         regions.append(dict(region=i,figure=refs.index(p['key']),label=p['label'],
-            bounds=p['bounds'],aspect=round(p['aspect'],2),fill=p['fill'],ink=p['ink'],
+            geometry=p.get('geometry','rect'),bounds=p['bounds'],aspect=round(p['aspect'],2),fill=p['fill'],ink=p['ink'],
             stroke=p['stroke'],rounded=p['rounded']))
     nodes=[dict(node=i,name=n,role=graph['functions'].get(n,''),
                 **{k:v for k,v in graph.get('facts',{}).get(n,{}).items() if k!='evidence'})
@@ -34,6 +34,27 @@ def description(graph,parts,picked,refs):
                 method=graph.get('method',''),innovation=graph.get('innovation',''),
                 nodes=nodes,edges=graph['edges'],labels=graph.get('transfers',[]),
                 figures=images,regions=regions)
+
+
+def recovered_steps(graph,answer):
+    result={}
+    details=answer.get('details')
+    for item in details[:24] if isinstance(details,list) else []:
+        if not isinstance(item,dict):continue
+        idx=item.get('node');steps=item.get('steps')
+        if type(idx)!=int or not 0<=idx<len(graph['nodes']) or not isinstance(steps,list) or not 2<=len(steps)<=5:continue
+        name=graph['nodes'][idx];fact=graph.get('facts',{}).get(name,{})
+        excerpt=fact.get('excerpt','')
+        if not excerpt or fact.get('steps'):continue
+        cursor=0
+        for step in steps:
+            if (not isinstance(step,str) or not step.strip() or not step.isprintable() or len(step)>48
+                    or step in graph['nodes']):break
+            pos=excerpt.find(step,cursor)
+            if pos<0:break
+            cursor=pos+len(step)
+        else:result[name]=steps
+    return result
 
 
 def refine(state,keys,parts,credentials,picked,preview):
@@ -62,7 +83,7 @@ def refine(state,keys,parts,credentials,picked,preview):
             scene=answer.get('scene')
             if not isinstance(scene,dict) or not isinstance(scene.get('slots'),list) or not scene['slots']:
                 scene=None
-            design=dict(mapping={},scene=scene)
+            design=dict(mapping={},scene=scene,details=recovered_steps(graph,answer))
             if answer.get('direction') in ('horizontal','vertical'):
                 design['direction']=answer['direction']
             names=graph['nodes']
@@ -94,7 +115,7 @@ def apply_design(graph,picked,parts,design):
     for i,row in design.get('mapping',{}).items():
         p=options.get((row['key'],row['box']))
         if p:
-            for field in ('profile','native','art','dash'):
+            for field in ('profile','native','art','dash','geometry'):
                 picked[i].pop(field,None)
             picked[i].update(p,preferred_width=row['width'],preferred_tone=row['tone'])
     draft=graph.get('brief',{})

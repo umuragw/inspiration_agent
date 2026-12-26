@@ -124,3 +124,13 @@ dialog img{display:block;max-width:86vw;max-height:78vh;object-fit:contain}
 #refDrop img{max-height:76px;max-width:150px}
 #switchRef{color:var(--green);font-size:14px;cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
 #pick{flex-wrap:wrap}
+.comparison{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:15px 0}
+.comparison>section{min-width:0}
+.compareBar{display:flex;gap:10px;align-items:center;min-height:44px;white-space:nowrap}
+.compareBar button{margin-left:auto;color:var(--green)}
+#compareSelect{min-width:0;max-width:65%;padding:4px 8px;font-size:13px;text-overflow:ellipsis}
+#compareImage{box-sizing:border-box;width:100%;aspect-ratio:16/9;border:1px solid var(--line);display:block;background:white;object-fit:contain;cursor:zoom-in}
+#compareStats,#compareCaption{margin-top:8px;font-size:13px;color:#566b64;overflow-wrap:anywhere}
+.comparison.full{display:block;max-width:960px;margin:15px auto}
+.full .referencePane{display:none}
+@media(max-width:800px){.comparison{grid-template-columns:1fr}}

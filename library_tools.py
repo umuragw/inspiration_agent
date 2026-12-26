@@ -1,4 +1,5 @@
 """Restore the checked, deduplicated local library, or verify an installation."""
+from zipfile import ZipFile, BadZipFile
 import argparse
 import hashlib
 import json
@@ -51,6 +52,15 @@ def fetch(item, verify=False):
         return True
     if verify:
         return False
+    if item['source']=='template':
+        try:
+            with ZipFile(ROOT/'templates'/'previews.zip') as bundle:
+                data=bundle.read(item['file'])
+            if hashlib.sha256(data).hexdigest()!=expected:return False
+            target.write_bytes(data)
+            return True
+        except (OSError,KeyError,BadZipFile):
+            return False
     if not hasattr(local, 'session'):
         local.session = requests.Session()
     url = "https://raw.githubusercontent.com/" + SOURCES[item["source"]] + "/" + item["path"]
@@ -69,9 +79,10 @@ def fetch(item, verify=False):
     return False
 
 
-def restore(verify=False, limit=0, workers=6):
+def restore(verify=False, limit=0, workers=6, templates=False):
     IMAGES.mkdir(parents=True, exist_ok=True)
     rows = json.loads(INDEX.read_bytes())[:limit or None]
+    if templates:rows=[r for r in rows if r["source"]=="template"]
     assert len({r["sha256"] for r in rows}) == len(rows)
     with ThreadPoolExecutor(workers) as pool:
         ok = list(pool.map(lambda r: fetch(r, verify), rows))
@@ -85,5 +96,6 @@ if __name__ == "__main__":
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument("--templates", action="store_true")
     args = parser.parse_args()
     raise SystemExit(0 if restore(**vars(args)) else 1)

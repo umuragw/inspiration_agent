@@ -35,8 +35,9 @@ def shape(p,x,y,w,h):
     if p.get('tone','auto') not in ('auto','keep'):
         shade={'warm':'F4B16F','cool':'6DB0E7','light':'FFFFFF'}[p['tone']]
         fill=''.join('%02X'%round(a*.73+b*.27) for a,b in zip(bytes.fromhex(fill),bytes.fromhex(shade)))
-    return dict(kind='native',source=ref(p),fill=fill,stroke=p['stroke'],dash=p.get('dash',False),
-                weight=1.15,r=min(8,.17*min(w,h)) if p['rounded'] else 0,x=x,y=y,w=w,h=h)
+    geometry=p.get('geometry','rect') if p.get('shape','original')=='original' else 'rect'
+    return dict(kind='native',geometry=geometry,source=ref(p),fill=fill,stroke=p['stroke'],dash=p.get('dash',False),
+                weight=1.15,r=min(8,.17*min(w,h)) if p['rounded'] and geometry in ('rect','roundRect') else 0,x=x,y=y,w=w,h=h)
 
 
 def frame(profile,i,x,y,w,h):
@@ -65,6 +66,8 @@ def block(scene,p,x,y,w,h,vertical=False):
     if p.get('native'):scene.append(shape(p,x-w/2,y-h/2,w,h))
     else:source_box(scene,p,x-w/2,y-h/2,w,h)
     span=(h if vertical else w)-7
+    if p.get('shape','original')=='original':
+        span*=dict(diamond=.58,ellipse=.78,parallelogram=.78,hexagon=.78,trapezoid=.75,cube=.73).get(p.get('geometry'),1)
     side=(w if vertical else h)-2
     name=p['display']
     rows=1
@@ -311,8 +314,7 @@ def compose(nodes,graph,profile,parts):
                 continue
             layers=p.get('layers',[])
             if layers and (room<32+len(layers)*27 or cap<90):
-                p.pop('layers')
-                layers=[]
+                raise ValueError('当前单页无法完整展现已确认的子层，请聚焦主要方法。')
             if layers:
                 w,h=cap*p['scale'],min(room,40+len(layers)*42)
                 position(p,x,y,w,h)

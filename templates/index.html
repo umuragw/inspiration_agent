@@ -35,7 +35,7 @@
 <button type="button" id="clearRef" hidden>移除</button></div>
 <div class="local"><label><input name="deep" type="checkbox" id="deep" value="1"> 深度分析</label><small>默认在本机分析。启用后，生成时会自动发送所选参考图的缩略图，请选择支持图片输入的模型。</small></div>
 <div id="credentials" hidden>
-<p class="notice">仅填写已配置的第三方服务专用密钥。成功获取模型后在此浏览器保留密钥 24 小时，可随时清除。深度检索发送资料摘录，首次生成时向所选服务发送绘图方案、区域标签、样式参数和所选图库图片或上传截图的缩略图，两步均可能计费。{% if plaintext %}<strong>当前为明文 HTTP，密钥和资料可能被截获。请勿提交敏感内容。</strong>{% endif %}</p>
+<p class="notice">仅填写已配置的第三方服务专用密钥。成功获取模型后在此浏览器保留密钥 24 小时，可随时清除。深度检索发送资料摘录，首次生成时向所选服务发送绘图方案、相关方法摘录、区域标签、样式参数和所选图库图片或上传截图的缩略图，两步均可能计费。{% if plaintext %}<strong>当前为明文 HTTP，密钥和资料可能被截获。请勿提交敏感内容。</strong>{% endif %}</p>
 <div class="local">
 <input type="password" id="apiKey" name="api_key" aria-label="API Key" placeholder="API Key" autocomplete="off" spellcheck="false" disabled>
 <button id="fetchModels" type="button" disabled>获取模型</button>
@@ -48,7 +48,7 @@
 <div id="parseMeter" class="meter" hidden></div>
 <div id="message" role="status"></div>
 <div class="bar"><h2 id="heading">浏览素材</h2><span class="grow"></span>
-<select id="venue" aria-label="会议"><option value="">全部会议</option>{% for v in venues %}<option value="{{v}}">{{v|upper}}</option>{% endfor %}</select>
+<select id="venue" aria-label="素材来源"><option value="">全部来源</option>{% for v in venues %}<option value="{{v}}">{{v|upper}}</option>{% endfor %}</select>
 </div>
 <div id="pick" hidden><label id="switchRef">改用自己的参考图<input type="file" id="refAfter" accept="image/png,image/jpeg,image/webp" hidden></label><button id="all">全选</button><strong id="picked"></strong><span class="grow"></span><button class="primary" disabled id="generate">生成单页 PPT　→</button><div id="buildMeter" class="meter" hidden></div></div>
 <div id="progress" role="status"></div>
@@ -59,9 +59,19 @@
 <section id="preview" hidden>
 <div class="bar"><button id="back">← 返回候选</button><h2 id="previewTitle">单页预览</h2><span class="grow"></span><a class="download" id="download">导出可编辑 PPTX</a></div>
 <div id="previewMeter" class="meter" hidden></div>
-<div id="sheet"></div>
+<div class="comparison" id="comparison">
+  <section class="referencePane">
+    <div class="compareBar"><strong>所选参考图</strong><select id="compareSelect" aria-label="切换参考图"></select><button id="zoomRef" class="link">放大</button></div>
+    <img id="compareImage" alt="所选参考图">
+    <div id="compareCaption"></div>
+  </section>
+  <section><div class="compareBar"><strong>生成结果</strong><button class="link" id="toggleCompare" aria-expanded="true">只看生成结果</button></div>
+    <div id="sheet"></div><div id="compareStats"></div>
+  </section>
+</div>
+<p id="unused" role="status"></p>
 <div class="bar"><h2>模块来源</h2><small>单张候选图可反复取用。同一来源可以变色、调整宽度或更换，连线由资料决定。点击缩略图核对原图。</small></div>
-<div id="origins"></div><p id="unused"></p>
+<div id="origins"></div>
 </section>
 <footer>Inspiration Agent　 /　 素材检索与排版在本机完成　 ·　 参考图版权归原作者及出版方所有</footer>
 </main>

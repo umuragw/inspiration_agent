@@ -69,15 +69,25 @@ def contours(rgb):
                 found.append((l,y,r,b,2,.99 if x-l>6 else 1))
     borders=found
     found=[]
-    for mode,mask in enumerate((dark,(rgb.min(2)<244).astype('uint8'),lines)):
+    for base_mode,mask in enumerate((dark,(rgb.min(2)<244).astype('uint8'),lines)):
         for c in cv2.findContours(mask,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)[0]:
             x,y,w,h=cv2.boundingRect(c)
             area=w*h
             if (min(w,h)<max(11,max(H,W)*.009) or not .10<w/h<11 or
-                    not .0008*W*H<area<.92*W*H or (mode==2 and area<.023*W*H)):
+                    not .0008*W*H<area<.92*W*H or (base_mode==2 and area<.023*W*H)):
                 continue
+            mode=base_mode
             ratio=cv2.contourArea(c)/area
-            if ratio<.83:continue
+            if ratio<.83:
+                if mode==2 or area<W*H*.002 or min(w,h)<22:continue
+                poly=cv2.approxPolyDP(c,.025*cv2.arcLength(c,True),True)
+                if not cv2.isContourConvex(poly):continue
+                pts=(poly.reshape(-1,2)-[x,y])/[w,h]
+                if .43<ratio<.55 and len(pts)==4 and all(min(np.linalg.norm(pts-q,axis=1))<.09 for q in [(0,.5),(.5,0),(1,.5),(.5,1)]):
+                    mode=3
+                elif .71<ratio<.81 and len(pts)>=6 and max(abs(np.linalg.norm(pts-.5,axis=1)-.5))<.055:
+                    mode=4
+                else:continue
             if any(max(abs(x-a),abs(y-b),abs(x+w-u),abs(y+h-v))<=max(7,.044*min(w,h)) for a,b,u,v,*_ in found):continue
             found.append((x,y,x+w,y+h,mode,ratio))
             if len(found)>=280:return borders[:40]+found
@@ -144,6 +154,18 @@ def measure(image,key,words=None):
         names=[s for a,b,c,d,s in words if x*sx<=(a+c)/2<=u*sx and y*sy<=(b+d)/2<=v*sy and c-a<1.55*w*sx and d-b<1.55*h*sy]
         children=sum(x<=a and y<=b and c<=u and d<=v and (c-a)*(d-b)<w*h*.8 for a,b,c,d,*_ in boxes)
         st=style(rgb,box)
+        if mode in (3,4):
+            if not names or children:continue
+            xx,yy=np.meshgrid((np.arange(w)+.5)/w-.5,(np.arange(h)+.5)/h-.5)
+            radius=abs(xx)+abs(yy) if mode==3 else np.hypot(xx,yy)
+            patch=rgb[y:v,x:u]
+            core=patch[radius<.41]
+            fill=np.median(core,axis=0)
+            border=patch[abs(radius-.5)<.05]
+            stroke=np.percentile(border,10,axis=0)
+            st.update(geometry='ellipse' if mode==4 else 'diamond',rounded=False,dash=False,
+                      fill=hex_color(fill),stroke=hex_color(stroke) if stroke.min()<210 else '',
+                      ink='151515' if fill.mean()>135 else 'FFFFFF',flat=float((np.max(abs(core-fill),axis=1)<25).mean()))
         if (w*h>.025*W*H and (children or len(names)>=4) and st['stroke']):
             panels.append(dict(bounds=bounds,stroke=st['stroke'],dash=st['dash'],rounded=st['rounded'],children=children))
             continue
@@ -206,3 +228,38 @@ def pictograms(img,words,sx,sy):
                 if np.count_nonzero(np.diff(columns.astype(int))==1)>=5 and tile.mean()>.09 and not np.any(tile.mean(1)>.85):
                     keep('feature',(x,y,w,h))
     return icons
+
+
+def template(image,key):
+    """Use the flattened source PPTX coordinates, including nested groups."""
+    import json
+    from zipfile import ZipFile
+    from library_tools import ROOT
+    with ZipFile(ROOT/'templates'/'previews.zip') as z:
+        entries=json.loads(z.read(key+'.json'))
+    words=[e[:5] for e in entries if e[4]]
+    detected=measure(image,key,words)
+    pixels=np.asarray(image)
+    panels=[];parts=[]
+    for x,y,r,b,text,kind in entries:
+        w,h=r-x,b-y
+        if min(w,h)<11 or kind not in ('rect','roundRect','ellipse','diamond','parallelogram','hexagon','trapezoid','can','cube'):continue
+        children=sum(x<=a and y<=t and u<=r and v<=b and (u-a)*(v-t)<w*h*.8 and bool(k)
+                     for a,t,u,v,_,k in entries)
+        st=style(pixels,(x,y,r,b,0,1))
+        bounds=[x,y,r,b];st['rounded']=kind=='roundRect'
+        if children>=2 and w*h>.02*image.width*image.height:
+            if st['stroke']:panels.append(dict(bounds=bounds,children=children,stroke=st['stroke'],dash=st['dash'],rounded=st['rounded']))
+            continue
+        if not st['stroke'] and min(bytes_to_rgb(st['fill']))>245:
+            if kind not in ('ellipse','diamond','parallelogram','hexagon') or st['flat']>.98:continue
+            st['stroke']=st['ink']
+        name=text or ' '.join(s for a,t,u,v,s in words if x<=(a+u)/2<=r and y<=(t+v)/2<=b)
+        parts.append(dict(key=key,label=name[:80] or kind,bounds=bounds,native=True,geometry=kind,**st))
+    if not parts:return detected
+    parts.sort(key=lambda p:(p['label']==p['geometry'],p['bounds'][1],p['bounds'][0]))
+    parts=parts[:64]
+    profile=dict(size=list(image.size),count=len(parts),panels=panels[:16] or (detected[0]['profile']['panels'] if detected else []),
+                 bars=sum(p['aspect']<.68 for p in parts),layout='纵向' if image.height>image.width else '横向')
+    for i,p in enumerate(parts):p.update(box=i,profile=profile)
+    return parts

@@ -51,6 +51,31 @@ def sample_pdf():
 
 
 class ModelTests(unittest.TestCase):
+    def test_document_wrap_and_spurious_arrow(self):
+        claim=dict(modules=[dict(name='Multi-Head',steps=['Project','Layer Norm','NotInPaper','Skip']),
+                            dict(name='Gate'),dict(name='Decoder')],edges=[dict(source='Multi-Head',target='Gate')])
+        src=chr(10).join(['X -> Y','Multi-','Head uses Project then Layer','Norm. Gate Decoder Skip.','Method '*220])
+        with patch('language.read',return_value=claim):
+            graph,_=extract(src,True)
+        self.assertEqual(graph['edges'],[['Multi-Head','Gate']])
+        self.assertEqual(graph['facts']['Multi-Head']['steps'],['Project','Layer Norm'])
+
+    def test_recovery_requires_ordered_verbatim_excerpt(self):
+        from slide_brief import recovered_steps
+        graph=dict(nodes=['Block'],facts={'Block':dict(excerpt='Block performs Conv then ReLU.')})
+        def run(*names):return recovered_steps(graph,dict(details=[dict(node=0,steps=list(names))]))
+        self.assertEqual(run('Conv','ReLU'),{'Block':['Conv','ReLU']})
+        self.assertFalse(run('ReLU','Conv'))
+        self.assertFalse(run('Conv','Invented'))
+
+    def test_ellipse_diamond_from_raster(self):
+        from reference import measure
+        img=Image.new('RGB',(500,250),'white');d=ImageDraw.Draw(img)
+        d.ellipse((20,40,180,160),'#fbcfa6','#443322',3)
+        d.polygon([(230,100),(350,30),(470,100),(350,170)],fill='#defadc',outline='#442255',width=3)
+        parts=measure(img,'one',[(80,90,120,110,'A'),(325,90,375,110,'B')])
+        self.assertEqual({p['geometry'] for p in parts},{'diamond','ellipse'})
+
     def test_reader_requires_original_labels(self):
         claim={'modules':[{'name':'Encoder'},{'name':'Phantom'}],'edges':[['Encoder','Phantom']]}
         with patch('language.available',return_value=True), patch('language.read',return_value=claim):
@@ -219,6 +244,40 @@ class ModelTests(unittest.TestCase):
 
     def test_dynamic_requires_confirmation(self):
         self.assertFalse(analyze("def forward(self,x):\n if x: return self.a(x)")['nodes'])
+
+    def test_template_bundle(self):
+        import hashlib
+        rows=[r for r in ROWS if r['source']=='template']
+        self.assertEqual(len(rows),95)
+        with ZipFile(INDEX.parent/'templates'/'previews.zip') as z:
+            for r in rows:
+                self.assertEqual(hashlib.sha256(z.read(r['file'])).hexdigest(),r['sha256'])
+                self.assertIsInstance(json.loads(z.read(r['id']+'.json')),list)
+
+    @unittest.skipUnless('tpl-ml-23' in items,'requires restored drawing templates')
+    def test_unannotated_paper_single_reference(self):
+        from app import remember
+        self.client=app.test_client()
+        row=items['tpl-ml-23']
+        edges=[['Stem','Bridge'],['Bridge','Head'],['Stem','Head']]
+        facts={n:dict(phase=n,steps=['Conv','Activation','Normalization']) for n in ['Stem','Bridge']}
+        for kind in ('architecture','framework','pipeline'):
+            graph=dict(pattern=kind,nodes=['Stem','Bridge','Head'],edges=edges,functions={},
+                       brief=dict(direction='auto'),facts=facts)
+            ticket=remember(graph,[row])
+            plain=dict(scene=dict(slots=[dict(id=str(i),region=0,rect=[10+i*240,100,115,50]) for i in range(3)]))
+            with patch('slide_brief.refine',return_value=plain):
+                plan=self.client.post('/generate',json=dict(ticket=ticket,ids=[row['id']])).json
+            self.assertEqual(plan['edges'],edges)
+            self.assertEqual(len(plan['lines']),3)
+            self.assertEqual(sum(len(n['layers']) for n in plan['nodes']),6)
+            self.assertEqual(plan['pattern'],kind)
+            if kind!='pipeline':self.assertEqual(plan['layout'],'stacks-'+kind)
+            for n in plan['nodes']:
+                for m in n['marks']:
+                    if 'source' in m:self.assertTrue(m['source'].startswith(row['id']+'#'))
+            doc=self.client.get('/pptx/'+ticket+'/'+plan['version'])
+            self.assertEqual(len(Presentation(io.BytesIO(doc.data)).slides),1)
 
     def test_catalog(self):
         for key in ['file','id','sha256']:

@@ -12,6 +12,11 @@ if errorlevel 1 (
 if not exist "library\images\*.*" (
     "%PY%" library_tools.py || echo Some files could not be restored. Retry with library_tools.py
 )
+if not exist "library\images\tpl-ml-23.webp" (
+    "%PY%" library_tools.py --templates || goto error
+    "%PY%" vision.py
+    if exist "models\model_quantized.onnx" "%PY%" semantic.py
+)
 if not exist "library\vision.npz" "%PY%" vision.py
 if not exist "models\model_quantized.onnx" "%PY%" model_setup.py
 if not exist "library\semantic.npz" if exist "models\model_quantized.onnx" "%PY%" semantic.py

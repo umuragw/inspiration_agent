@@ -119,6 +119,22 @@ def code_roles(source):
     return mapped
 
 
+def source_checker(source):
+    """Tolerate PDF ligatures and line wrapping, but keep token boundaries."""
+    import unicodedata
+    def normal(s):
+        return unicodedata.normalize('NFKC',s).replace(chr(173),'').replace('‑','-').replace('‐','-')
+    raw=normal(source)
+    versions=[clean_value(re.sub(r'(?<=\w)-[ \t]*[\r\n]+[ \t]*(?=\w)',dash,raw),len(raw)) for dash in ('-','')]
+    def present(value):
+        token=normal(value)
+        if not token:return False
+        a=r'(?<![a-zA-Z0-9_])' if token[0].isascii() and token[0].isalnum() else ''
+        b=r'(?![a-zA-Z0-9_])' if token[-1].isascii() and token[-1].isalnum() else ''
+        return any(re.search(a+re.escape(token)+b,v) for v in versions)
+    return present
+
+
 def extract(source,deep,pattern='architecture',api_key='',model=''):
     report(28, "筛选全文证据")
     evidence=pick_evidence(source,28 if deep else 11)
@@ -135,25 +151,38 @@ def extract(source,deep,pattern='architecture',api_key='',model=''):
     graph.update(pattern=pattern or 'architecture', facts={}, transfers=[])
     report(79, "核对模块名称与功能")
     functions={}
+    present=source_checker(source) if deep else None
     modules=obj.get('modules',[])
     for m in modules if isinstance(modules,list) else []:
         if not isinstance(m,dict):continue
         n=clean_value(m.get('name'),64)
-        if n and n in source and re.search(r'[\w\u4e00-\u9fff]',n):
+        if n and present(n) and re.search(r'[\w\u4e00-\u9fff]',n):
             functions[n]=clean_value(m.get('function'),120)
             facts={'phase':clean_value(m.get('phase'),20)}
             for field in ('input','output'):
                 value=clean_value(m.get(field),48)
-                if value and value in source:
+                if value and present(value):
                     facts[field]=value
             steps=m.get('steps')
-            if (isinstance(steps,list) and 2<=len(steps)<=5 and
-                    all(isinstance(t,str) and t.isprintable() and t.strip() and len(t)<=22 and t in source for t in steps)):
-                facts['steps']=steps
+            if isinstance(steps,list) and 2<=len(steps)<=5:
+                # Never join verified operators across an unsupported step.
+                chain=[];best=[]
+                for item in steps:
+                    t=clean_value(item,65)
+                    if t and len(t)<=48 and t.isprintable() and present(t):chain.append(t)
+                    else:chain=[]
+                    if len(chain)>len(best):best=chain[:]
+                if len(best)>=2:facts['steps']=best
             proof=clean_value(m.get('evidence'),140)
-            if proof and proof in source:
+            if proof and present(proof):
                 facts['evidence']=proof
             graph['facts'][n]=facts
+    # A short arrow in a long paper may be a figure legend, not its architecture.
+    if (deep and len(source)>1500 and 'code' not in graph and len(functions)>len(graph['nodes'])
+            and any(e.get('source') in functions and e.get('target') in functions
+                    and e.get('source')!=e.get('target') for e in obj.get('edges',[]) if isinstance(e,dict)
+                    and isinstance(e.get('source'),str) and isinstance(e.get('target'),str))):
+        graph.update(nodes=[],edges=[])
     inferred=not graph['nodes']
     if inferred:
         graph['nodes']=list(functions)[:24] or list(mapped)[:24]
@@ -168,7 +197,7 @@ def extract(source,deep,pattern='architecture',api_key='',model=''):
             graph['edges'].append(pair)
         if pair in graph['edges'] and isinstance(edge,dict):
             caption=clean_value(edge.get('label'),32)
-            if caption and caption in source:
+            if caption and present(caption):
                 graph['transfers'].append(dict(pair=pair,label=caption))
     if inferred:
         graph['note']='模型从资料归纳的依赖，需核对。' if graph['edges'] else '没有可靠的直接连接证据，预览不补画连线。'
@@ -180,6 +209,18 @@ def extract(source,deep,pattern='architecture',api_key='',model=''):
     lines=re.split(r'(?<=[。！？])|(?<=\. )|\n',evidence)
     def evidence_for(pattern):
         return next((clean_value(s) for s in lines if len(s)>18 and re.search(pattern,s,re.I)),'')
+    if deep and 'code' not in graph:
+        # Allow the visual pass to recover omitted operators from a short verbatim
+        # method excerpt. Use only text already selected for the first request.
+        for name,fact in graph['facts'].items():
+            if fact.get('steps'):continue
+            candidates=[line for line in lines if name in line and len(line)>len(name)+14]
+            proof=fact.get('evidence','')
+            if candidates:
+                line=max(candidates,key=lambda line:(bool(proof and proof[:28] in line),bool(re.search(METHOD,line,re.I)),min(len(line),320)))
+                start=max(0,line.index(name)-64)
+                fact['excerpt']=clean_value(line[start:],350)
+            elif proof and name in proof:fact['excerpt']=proof
     graph.update(task=clean_value(obj.get('task'),100),innovation=(clean_value(obj.get('innovation')) or evidence_for(NOVEL)) if re.search(NOVEL,source,re.I) else '',
                  method=clean_value(obj.get('method')) or evidence_for(METHOD),
                  evidence=evidence_for(NOVEL) or evidence_for(METHOD),

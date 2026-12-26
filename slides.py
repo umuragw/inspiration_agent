@@ -27,6 +27,7 @@ import vision
 import semantic
 import slide_brief
 import reference
+import overview
 import redraw
 import scene
 import feedback
@@ -43,6 +44,8 @@ def regions(file):
     """Use an OCR label only if its center is inside a real detected region."""
     from ocr import cache_labels
     key=file.stem
+    if key.startswith('tpl-'):
+        with Image.open(file) as img:return reference.template(img.convert('RGB'),key)
     rows=cache_labels(file,ROOT/'labels')
     with Image.open(file) as source:
         img=source.convert('RGB')
@@ -110,20 +113,18 @@ def choose(graph,parts):
 
 def expand(graph, picked, parts):
     """Expand complete code blocks, sharing reference artwork when necessary."""
-    count=0 if all(p.get("native") for p in picked) else len(picked)
     details=graph.get('code',{}).get('modules',{})
     for p in picked:
         layers=details.get(p['name'],{}).get('layers',[])
-        if not layers and p.get('native'):
+        if not layers:
             layers=[dict(name=s) for s in graph.get('facts',{}).get(p['name'],{}).get('steps',[])]
-        if not 2<=len(layers)<=min(5,24-count):
+        if not 2<=len(layers)<=5:
             continue
         options=[r for r in parts if r['aspect']>1.15] or parts
         mapped=choose(dict(nodes=[s['name'] for s in layers],functions={}),options)
         for region,layer in zip(mapped,layers):
             region.update(layer)
         p['layers']=mapped
-        count+=len(mapped)
 
 
 def source_id(p):
@@ -149,7 +150,7 @@ def customize(picked,options,edits):
         if not isinstance(ref,str) or ref not in options:
             raise ValueError('该区域不属于本次勾选的候选图。')
         if ref!=source_id(p):
-            for field in ("profile","native","art","dash"):
+            for field in ("profile","native","art","dash","geometry"):
                 p.pop(field,None)
             p.update(options[ref])
             p['weak']=False
@@ -184,7 +185,7 @@ def validate_sources(plan,options,assets=None):
             ref=source_id(part)
             original=options.get(ref)
             if original and original.get('native'):
-                if (any(part.get(k)!=original[k] for k in ('bounds','fill','label','ink','stroke','native'))
+                if (part.get('geometry')!=original.get('geometry') or any(part.get(k)!=original[k] for k in ('bounds','fill','label','ink','stroke','native'))
                         or box!=redraw.shape(part,*(box[k] for k in ('x','y','w','h')))):
                     raise ValueError('参考图形与所选区域不一致。')
                 continue
@@ -241,6 +242,9 @@ def powerpoint(plan,items):
             return connector(shapes,m['a'],m['b'],m['color'],m['arrow'],m['weight'],m.get('dash'))
         if m['kind'] in ('frame','native'):
             geometry=MSO_SHAPE.ROUNDED_RECTANGLE if m['r'] else MSO_SHAPE.RECTANGLE
+            geometry={'ellipse':MSO_SHAPE.OVAL,'diamond':MSO_SHAPE.DIAMOND,
+                      'hexagon':MSO_SHAPE.HEXAGON,'parallelogram':MSO_SHAPE.PARALLELOGRAM,
+                      'can':MSO_SHAPE.CAN,'cube':MSO_SHAPE.CUBE,'trapezoid':MSO_SHAPE.TRAPEZOID}.get(m.get('geometry'),geometry)
             shape=shapes.add_shape(geometry,*[Pt(m[k]) for k in ('x','y','w','h')])
             shape.name='Reference '+m['source']
             shape.shadow.inherit=False
@@ -363,6 +367,10 @@ def register(app,items,credentials=None):
                 with Image.open(IMAGES/items[k]['file']) as img:return reference.thumbnail(img)
             design=slide_brief.refine(state,keys,parts,credentials,picked,preview)
             graph=slide_brief.apply_design(state['graph'],picked,parts,design)
+            for p in picked:
+                extra=design.get('details',{}).get(p['name'])
+                if extra and not p.get('layers'):
+                    expand(dict(facts={p['name']:dict(steps=extra)}),[p],parts)
             overrides=data.get('overrides',{})
             if not isinstance(overrides,dict) or any(not isinstance(v,str) for v in overrides.values()):
                 raise ValueError("无效的参考模块。")
@@ -384,17 +392,22 @@ def register(app,items,credentials=None):
             # cross-panel annotations and feedback paths absent from scene slots.
             plan=feedback.compose(picked,graph,parts,profile,state['drawing'],assets,edit) if pattern=='framework' else None
             if not plan:plan=scene.attempt(picked,graph,parts,design.get('scene'),edit)
+            if overview.sparse(plan,graph,profile):plan=None
             notice=''
             if not plan and design.get('scene'):
-                notice='视觉模型的布局未通过边界或布线检查，已按参考图重新排版。'
+                notice='视觉布局不完整或不适合当前结构，已按参考图和资料重新排版。'
             if not plan and pattern=='architecture':
                 plan=feedback.compose(picked,graph,parts,profile,state['drawing'],assets,edit)
             if not plan and pattern=='pipeline' and profile:
                 plan=redraw.execution(picked,graph,profile,assets,edit)
+            if not plan and (graph.get('brief') or profile):
+                plan=overview.compose(picked,graph,profile,edit)
             if plan is None:
                 edit(picked)
                 plan=redraw.compose(picked,graph,profile,parts) if profile else place(picked,graph['edges'],graph)
             picked=plan['nodes']
+            if state['auth'] and not any(p.get('layers') for p in picked) and not graph.get('transfers'):
+                notice+=' 未找到可核对的连续子层或传递变量，仅展示已确认的模块和依赖。'
             plan.update(private=bool(state['auth']),notice=notice)
             if (plan['pattern']!=pattern or plan['edges']!=state['graph']['edges'] or len(plan['lines'])!=len(plan['edges'])
                     or [p['name'] for p in plan['nodes']]!=state['graph']['nodes']):
