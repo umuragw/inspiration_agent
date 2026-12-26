@@ -233,25 +233,30 @@ def search():
             raise ValueError("请选择有效的检索方式。")
         if not source:
             raise ValueError("请粘贴文本或提供有可读内容的文件。")
+        if mode=='document' and not review and upload.filename.lower().endswith('.pdf'):
+            review=paper_demo.match_upload(upload)
+        samples=paper_demo.sample_crops(upload,review) if review else {}
+        drawing=review.get('drawing') if review else None
         picture=request.files.get('reference')
         if picture:
             check_origin()
             key='upload-'+secrets.token_hex(10)
             report(20,'读取参考图，测量轮廓、色彩和分区')
-            parts=reference.uploaded(picture.stream,key)
+            previews={}
+            parts=reference.uploaded(picture.stream,key,previews if deep else None)
             graph,_=extract(source,deep,pattern,api_key,model)
             if review is not None:
                 paper_demo.apply_review(graph,source,review)
             if not graph['nodes']:
                 raise ValueError('未识别到模块，请启用深度分析，或粘贴如 Encoder → Attention → Decoder 的依赖。')
             row=dict(id=key,title='上传的参考图',paper='',pattern=graph['pattern'])
-            ticket=remember(graph,[row],(check_client(api_key),model) if deep else None,parts)
+            ticket=remember(graph,[row],(check_client(api_key),model) if deep else None,parts,drawing,samples,previews)
             return jsonify(graph={'pattern':graph['pattern']},rows=[row],ticket=ticket,direct=True)
         report(18, "定位文档插图" if mode=="document" else "整理输入文本")
         refs = pictures(upload) if mode=="document" else []
         graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep,api_key,model,review)
         report(97, "整理候选图与推荐理由")
-        ticket = remember(graph,rows,(check_client(api_key),model) if deep else None)
+        ticket = remember(graph,rows,(check_client(api_key),model) if deep else None,drawing=drawing,samples=samples)
         public={'pattern':graph['pattern'],'reader':graph['reader']} if deep else graph
         return jsonify(graph=public, rows=rows, ticket=ticket)
     except (ValueError, RecursionError) as exc:

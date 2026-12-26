@@ -20,6 +20,7 @@ function resetModels(){
 }
 function syncAnalysis(){
   const enabled=$('deep').checked;
+  if(!enabled)$('visionRef').checked=false;
   $('credentials').hidden=$('apiKey').disabled=!enabled;
   $('model').required=enabled;
   $('apiKey').value='';
@@ -306,7 +307,7 @@ async function generate(edits){
   const ids=[...selection];
   const meter=$('preview').hidden?$('buildMeter'):$('previewMeter');
   try{
-    const plan=await tracked('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,edits})},meter,'生成'+typeNames[controls.pattern.value],serial);
+    const plan=await tracked('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,edits,vision:$('deep').checked&&$('visionRef').checked})},meter,'生成'+typeNames[controls.pattern.value],serial);
     if(serial===queryVersion)draw(plan);
   }catch(e){
     if(serial===queryVersion){
@@ -323,7 +324,7 @@ function svgNode(tag,attrs){
 function draw(plan){
   $('back').textContent=direct&&!previous?'← 返回资料':'← 返回候选';
   $('previewTitle').textContent=typeNames[plan.pattern]+' · 单页预览';
-  const svg=svgNode('svg',{viewBox:'0 0 960 540',role:'img','aria-label':'单页 PPT 预览'});
+  const svg=svgNode('svg',{viewBox:'0 0 960 '+(plan.height||540),role:'img','aria-label':'单页 PPT 预览'});
   function arrow(points,color='405668',width=1.8,dash=false){
     const key='arrow'+color;
     if(!svg.querySelector('#'+key)){
@@ -337,6 +338,7 @@ function draw(plan){
     if(/[\u0300-\u036f\u2070-\u209f]/u.test(t.text)){
       text.setAttribute('font-family','Cambria Math, Segoe UI Symbol, Microsoft YaHei, sans-serif');
     }
+    if(t.italic)text.setAttribute('font-style','italic');
     if(t.family)text.setAttribute('font-family',t.family+', SimSun, serif');
     if(t.rotation)text.setAttribute('transform','rotate('+t.rotation+' '+t.x+' '+t.y+')');
     text.textContent=t.text;svg.append(text);
@@ -344,8 +346,8 @@ function draw(plan){
   function paint(m){
     if(m.kind==='text')return write(m);
     if(m.kind==='line'){
-      if(m.arrow)return arrow([m.a,m.b],m.color,m.weight);
-      svg.append(svgNode('line',{x1:m.a[0],y1:m.a[1],x2:m.b[0],y2:m.b[1],stroke:'#'+m.color,'stroke-width':m.weight}));
+      if(m.arrow)return arrow([m.a,m.b],m.color,m.weight,m.dash);
+      svg.append(svgNode('line',{x1:m.a[0],y1:m.a[1],x2:m.b[0],y2:m.b[1],stroke:'#'+m.color,'stroke-width':m.weight,'stroke-dasharray':m.dash?'6 4':'none'}));
       return;
     }
     if(m.kind==='native'||m.kind==='frame'){
@@ -353,12 +355,15 @@ function draw(plan){
         fill:m.fill?'#'+m.fill:'none',stroke:m.stroke?'#'+m.stroke:'none','stroke-width':m.weight,
         'stroke-dasharray':m.dash?'6 4':'none'}));return;
     }
-    if(m.kind!=='module'||!m.art)throw new Error('候选模块图像缺失，请重新生成。');
+    if(!['module','image'].includes(m.kind)||!m.art)throw new Error('候选模块图像缺失，请重新生成。');
     svg.append(svgNode('image',{'data-source':m.source,href:'data:image/png;base64,'+m.art,
       x:m.x,y:m.y,width:m.w,height:m.h,preserveAspectRatio:'none'}));
   }
   plan.background.forEach(paint);
-  plan.lines.forEach((line,i)=>arrow(line,plan.lineInk||(plan.skips.includes(i)?'216D68':'405668'),plan.weight,!!plan.lineInk&&plan.skips.includes(i)));
+  plan.lines.forEach((line,i)=>{
+    const style=plan.styles?.[i]||{};
+    arrow(line,style.color||plan.lineInk||(plan.skips.includes(i)?'216D68':'405668'),style.weight||plan.weight,style.dash??(!!plan.lineInk&&plan.skips.includes(i)));
+  });
   plan.annotations.forEach(write);
   $('origins').replaceChildren();
   const parts=plan.nodes.flatMap(n=>[n,...(n.layers||[])]);
@@ -366,6 +371,7 @@ function draw(plan){
     source:n.key+'#'+n.box,display:n.display,shape:n.shape,tone:n.tone,width:Math.round(n.scale*100)
   }]));
   for(const n of plan.nodes)n.marks.forEach(paint);
+  (plan.foreground||[]).forEach(paint);
   for(const m of parts){
     const row=candidates.find(c=>c.id===m.key);
     const box=elem('div','','origin'),pic=elem('canvas'),photo=new Image(),desc=elem('div');

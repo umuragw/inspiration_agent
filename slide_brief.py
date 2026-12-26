@@ -8,7 +8,7 @@ from progress import report
 TONES=('auto','keep','warm','cool','light')
 
 
-def description(graph,parts):
+def description(graph,parts,picked=()):
     meta=vision.load()[2]
     refs=list(dict.fromkeys(p['key'] for p in parts))
     images=[]
@@ -28,17 +28,19 @@ def description(graph,parts):
     nodes=[dict(node=i,name=n,role=graph['functions'].get(n,''),
                 **{k:v for k,v in graph.get('facts',{}).get(n,{}).items() if k!='evidence'})
            for i,n in enumerate(graph['nodes'])]
+    for node,p in zip(nodes,picked):
+        node['layers']=[q['name'] for q in p.get('layers',[])]
     return dict(pattern=graph['pattern'],draft=graph['brief'],task=graph.get('task',''),
                 method=graph.get('method',''),innovation=graph.get('innovation',''),
                 nodes=nodes,edges=graph['edges'],labels=graph.get('transfers',[]),
                 figures=images,regions=regions)
 
 
-def refine(state,keys,parts,credentials):
+def refine(state,keys,parts,credentials,picked=(),preview=None):
     graph=state['graph']
     if not state.get('auth'):
         return {}
-    selection=tuple(sorted(keys))
+    selection=(bool(preview),tuple(keys))
     with state['mutex']:
         if selection in state['designs']:
             return state['designs'][selection]
@@ -48,16 +50,22 @@ def refine(state,keys,parts,credentials):
             handle,key=credentials()
             if not hmac.compare_digest(expected,handle):
                 raise ValueError('密钥已更换。')
-            answer=language.refine(description(graph,parts),key,model)
+            payload=description(graph,parts,picked)
+            if preview:
+                report(59,'视觉模型正在比对参考图与资料中的模块')
+                images=[preview(k) for k in dict.fromkeys(p['key'] for p in parts)]
+                answer=language.refine(payload,key,model,images)
+            else:
+                answer=language.refine(payload,key,model)
             if not isinstance(answer.get('prompt'),str) or not answer['prompt'].strip():
                 raise ValueError('微调结果不完整。')
-            design=dict(prompt=answer['prompt'][:2200],mapping={})
+            design=dict(prompt=answer['prompt'][:2200],mapping={},scene=answer.get('scene'))
             if answer.get('direction') in ('horizontal','vertical'):
                 design['direction']=answer['direction']
             names=graph['nodes']
             if isinstance(answer.get('focus'),list):
                 design['focus']=[names[i] for i in answer['focus'] if type(i)==int and 0<=i<len(names)][:3]
-            for row in answer['assignments']:
+            for row in (answer.get('assignments') or []):
                 if not isinstance(row,dict):
                     continue
                 i,j=row.get('node'),row.get('region')
@@ -67,9 +75,10 @@ def refine(state,keys,parts,credentials):
                 design['mapping'][i]=dict(key=p['key'],box=p['box'],
                     width=row.get('width') if row.get('width') in (85,100,105) else 100,
                     tone=row.get('tone') if row.get('tone') in TONES else 'auto')
-            if not design['mapping']:
+            if not design['mapping'] and not design.get('scene'):
                 raise ValueError('没有有效的样式映射。')
-        except ValueError:
+        except (ValueError,TypeError,AttributeError):
+            if preview:return dict(notice='视觉排版失败，已使用本地排版。请检查模型是否支持图像输入。')
             design=dict(notice='模型未完成样式微调，已根据初版方案和所选图在本地排版。')
         state['designs'][selection]=design
         return design

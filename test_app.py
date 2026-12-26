@@ -551,6 +551,57 @@ class WebTests(unittest.TestCase):
         plan=self.client.post('/generate',json=dict(ticket=second['ticket'],ids=[second['rows'][0]['id']])).json
         self.assertEqual(plan['edges'],first['graph']['edges'])
 
+    def test_scene_constraints(self):
+        import scene, slides, reference
+        with patch('ocr.engine') as engine:
+            engine.return_value.return_value=([],None)
+            parts=reference.uploaded(self.reference_image()[0],'ref')
+        graph=dict(nodes=['A','B'],functions={},edges=[['A','B']],pattern='architecture')
+        nodes=choose(graph,parts)
+        options={slides.source_id(p):p for p in parts}
+        def edit(ns):slides.customize(ns,options,{})
+        left=dict(id='0',region=0,rect=[50,140,140,60],label='forged')
+        right=dict(id='1',region=0,rect=[400,140,140,60])
+        def layout(*slots):
+            return scene.attempt(nodes,graph,parts,dict(slots=slots,height=430,paths=[[[0,0],[1,1]]]),edit)
+        plan=layout(right,left)
+        self.assertEqual(plan['nodes'][0]['marks'][0]['x'],50)
+        self.assertEqual(plan['nodes'][0]['display'],'A')
+        self.assertEqual(plan['lines'][0][0][0],190)
+        self.assertEqual(plan['edges'],graph['edges'])
+        slides.validate_sources(plan,options)
+        for bad in (dict(region=9),dict(rect=left['rect']),dict(id='0'),dict(bold='false'),dict(rect=[700,410,20,30])):
+            self.assertIsNone(layout(left,dict(right,**bad)))
+        plan['foreground']=[dict(kind='image',asset='icon',art='bogus')]
+        with self.assertRaises(ValueError):slides.validate_sources(plan,options)
+
+    def test_opt_in_reference(self):
+        import slide_brief, threading
+        graph=dict(nodes=['A'],edges=[],functions={},brief={},pattern='architecture')
+        state=dict(auth=('h','V'),graph=graph,mutex=threading.Lock(),designs={})
+        p=dict(source_sample(),key='k',box=0,label='A')
+        def request_image(key):
+            self.assertEqual(key,'k')
+            return 'data:image/jpeg;base64,TEST'
+        with patch('language.refine',return_value=dict(prompt='ok',scene={'slots':[]})) as refine:
+            for fn in (None,request_image,request_image,None):
+                slide_brief.refine(state,['k'],[p],lambda:('h','fake'),[],fn)
+            self.assertEqual(refine.call_count,2)
+            self.assertEqual(len(refine.call_args_list[0].args),3)
+            self.assertEqual(refine.call_args_list[1].args[3],[request_image('k')])
+
+    def test_review_by_bytes(self):
+        import paper_demo,hashlib
+        from werkzeug.datastructures import FileStorage
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.json'
+            path.write_text(json.dumps(dict(sha256=hashlib.sha256(b'same').hexdigest())))
+            with patch.object(paper_demo,'CONFIG',path):
+                for value in (b'same',b'other'):
+                    file=FileStorage(stream=io.BytesIO(value),filename='same.pdf')
+                    self.assertEqual(bool(paper_demo.match_upload(file)),value==b'same')
+                    self.assertEqual(file.stream.tell(),0)
+
     def test_invalid_reference(self):
         for raw in [io.BytesIO(b'<svg/>'),io.BytesIO()]:
             if not raw.getvalue():

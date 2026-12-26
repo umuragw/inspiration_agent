@@ -5,7 +5,18 @@ from PIL import Image, ImageOps
 from source_art import hex_color
 
 
-def uploaded(stream, key):
+def thumbnail(img):
+    from base64 import b64encode
+    from io import BytesIO
+    small=img.convert('RGB')
+    small.thumbnail((1280,960),Image.Resampling.LANCZOS)
+    small.info.clear()
+    buf=BytesIO()
+    small.save(buf,'JPEG',quality=90,subsampling=0)
+    return 'data:image/jpeg;base64,'+b64encode(buf.getvalue()).decode('ascii')
+
+
+def uploaded(stream, key, previews=None):
     try:
         with Image.open(stream, formats=['PNG','JPEG','WEBP']) as src:
             if (src.width*src.height>18000000 or min(src.size)<48 or
@@ -19,6 +30,7 @@ def uploaded(stream, key):
     parts=measure(img,key)
     if not parts:
         raise ValueError('未找到可复用的模块。请裁去页面边缘，使用含清晰模块边框和文字的参考图。')
+    if previews is not None:previews[key]=thumbnail(img)
     return parts
 
 
@@ -156,5 +168,41 @@ def measure(image,key,words=None):
     dx,dy=np.ptp(midpoints,axis=0) if len(parts)>1 else image.size
     profile=dict(size=list(image.size),panels=panels[:16],bars=len(bars),
                  layout='纵向' if dy>dx*1.22 else '横向',count=len(parts))
+    if len(bars)>=3 and len(panels)>=3:
+        parts[0]['icons']=pictograms(img,words,sx,sy)
     for p in parts:p['profile']=profile
     return parts[:64]
+
+
+def pictograms(img,words,sx,sy):
+    """Isolated, repeated picture glyphs and stacks of parallel feature planes."""
+    from io import BytesIO
+    from base64 import b64encode
+    rgb=np.array(img);W,H=img.size
+    gray=cv2.cvtColor(rgb,cv2.COLOR_RGB2GRAY)
+    icons={};symbols=[]
+    def keep(name,rect):
+        x,y,w,h=rect
+        crop=img.crop((max(0,x-1),max(0,y-1),min(W,x+w+1),min(H,y+h+1)))
+        buf=BytesIO();crop.save(buf,'PNG');icons[name]=b64encode(buf.getvalue()).decode('ascii')
+    for mono,mask in [(True,gray<100),(False,(rgb.max(2)-rgb.min(2)>50)&(rgb.max(2)>140))]:
+        ink=cv2.dilate(mask.astype('uint8'),np.ones((3,3),'uint8'))
+        for c in cv2.findContours(ink,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)[0]:
+            x,y,w,h=cv2.boundingRect(c)
+            if not (.014*W<w<.14*W and .026*H<h<.16*H and 1<w/h<2.6):continue
+            if any(x<(a+r)/(2*sx)<x+w and y<(b+d)/(2*sy)<y+h for a,b,r,d,_ in words):continue
+            tile=mask[y:y+h,x:x+w]
+            if mono and 1.05<w/h<1.45 and .18<tile.mean()<.6 and cv2.contourArea(c)>.57*w*h:
+                for l,t,a,b in symbols:
+                    if abs(l-x)<w*.15 and abs(t-y)>h and abs(w-a)+abs(h-b)<w*.15:
+                        other=cv2.resize(gray[t:t+b,l:l+a],(w,h))
+                        if cv2.matchTemplate(gray[y:y+h,x:x+w],other,cv2.TM_CCOEFF_NORMED)[0,0]>.68:
+                            keep('icon',(x,y,w,h))
+                symbols.append((x,y,w,h))
+            if not mono and 1.35<w/h<2.5 and h<H*.115 and w<W*.115:
+                if h<H*.046 or w<W*.045:continue
+                long=cv2.morphologyEx(tile.astype('uint8'),cv2.MORPH_OPEN,np.ones((max(7,int(h*.48)),1),'uint8'))
+                columns=long.any(0)
+                if np.count_nonzero(np.diff(columns.astype(int))==1)>=5 and tile.mean()>.09 and not np.any(tile.mean(1)>.85):
+                    keep('feature',(x,y,w,h))
+    return icons
