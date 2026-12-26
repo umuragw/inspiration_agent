@@ -10,9 +10,11 @@ INK, SUB, TEAL = '162F48', '455F75', '0B776D'
 PALETTE = ['225E93','08776A','7250A1','AB582B','226F88','4F6580']
 
 
-def rect(scene,x,y,w,h,fill,stroke=None,r=0,weight=1,oval=False):
-    scene.append(dict(kind='oval' if oval else 'rect',x=x,y=y,w=w,h=h,fill=fill,
-                      stroke=stroke,r=min(r,w/2,h/2),weight=weight))
+def source_box(scene,p,x,y,w,h,weight=1.2):
+    """Each shape is a specific selected OCR region. Labels and wires are separate."""
+    radius=min(11,h*.23) if p['rounded'] else 0
+    scene.append(dict(kind='rect',source=p['key']+'#'+str(p['box']),
+                      x=x,y=y,w=w,h=h,fill=p['fill'],stroke=p['stroke'],r=radius,weight=weight))
 
 
 def line(scene,x,y,u,v,color,weight=1,arrow=False):
@@ -42,8 +44,7 @@ def info(p,graph):
           if s and s.split('.')[-1] not in [detail.get('op'),n] and not s.startswith('nn.')]
     op=detail.get('op','')
     args=detail.get('params','')
-    ops=' → '.join(s['name'] for s in detail.get('layers',[]))
-    desc=ops or (op+(' ('+args+')' if args else ''))
+    desc='' if detail.get('layers') else op+(' ('+args+')' if args else '')
     parents=[a for a,b in graph['edges'] if b==n]
     children=[b for a,b in graph['edges'] if a==n]
     src=detail.get('merge') or ', '.join(detail.get('args',[])) or facts.get('input','')
@@ -70,79 +71,49 @@ def phase(p):
     return ''
 
 
-def blend(a,b,amount=.5):
-    return ''.join(f'{round(x*(1-amount)+y*amount):02X}' for x,y in zip(bytes.fromhex(a),bytes.fromhex(b)))
-
-
-def glyph(scene,x,y,size,color,kind):
-    """A schematic texture inside the source module, with no graph connections."""
-    if kind=='注意力建模':
-        for i in range(5):
-            for j in range(5):
-                rect(scene,x+i*size/5,y+j*size/5,size/5-1,size/5-1,
-                     tint(color,.12 if i==j else .52 if abs(i-j)==1 else .79))
-    else:
-        for i in (2,1,0):
-            rect(scene,x+i*size*.12,y+(2-i)*size*.12,size*.76,size*.76,
-                 tint(color,.83-i*.28),color,1,.85)
-        for i in (1,2,3):
-            d=i*size*.19
-            line(scene,x+d,y+.24*size,x+d,y+size,tint(color,.35),.55)
-            line(scene,x,y+.24*size+d,x+.76*size,y+.24*size+d,tint(color,.35),.55)
-
-
-def network_block(p,color):
+def network_block(p):
     m=p['marks']
     x,y,w,h,cx,cy=[p[k] for k in ('x','y','w','h','cx','cy')]
     layers=p.get('layers',[])
-    accent=blend(color,p['stroke'],.22)
-    radius=9 if p['rounded'] else 2
-    rect(m,x,y,w,h,tint(blend(color,p['fill']),.89),accent,radius,1.25)
+    ink=p['ink']
+    source_box(m,p,x,y,w,h)
     head=min(32,h*.34,h-6-26*len(layers)) if layers else min(36,h*.40)
     if not p['detail'] and not layers:
         head=h
-    rect(m,x,y,w,head,accent,r=radius)
-    text(m,p['name'],cx,y+head/2,w-14,min(18,head*.55),True,'FFFFFF',True)
+    text(m,p['display'],cx,y+head/2,w-14,min(18,head*.55),True,ink,True)
     if head==h:
         return
     free=h-head
-    symbol=w>=176 and free>=49 and bool(phase(p))
-    offset=56 if symbol else 0
-    if symbol:
-        glyph(m,x+11,y+head+free/2-18,36,accent,phase(p))
-    tx=cx+offset/2
-    width=w-offset-16
+    width=w-18
     if layers:
         step=(free-5)/len(layers)
         for i,part in enumerate(layers):
             yy=y+head+3+step*(i+.5)
             if i:
-                line(m,tx,yy-step/2-5,tx,yy-step/2+5,accent,1.2,True)
-            rect(m,tx-width/2,yy-step/2+5,width,step-10,tint(part['fill'],.34),
-                 blend(part['stroke'],accent),4,.85)
-            caption=part['name']+(' ('+part['params']+')' if part['params'] else '')
-            if units(caption)*8>width-7:
-                caption=part['name']
-            text(m,caption,tx,yy,width-7,min(13,(step-10)*.68),True,INK,True)
+                line(m,cx,yy-step/2-5,cx,yy-step/2+5,ink,1.2,True)
+            child_width=width*.94*part['scale']
+            source_box(m,part,cx-child_width/2,yy-step/2+5,child_width,step-10,.95)
+            caption=part['display']+(' ('+part['params']+')' if part['params'] else '')
+            if units(caption)*8>child_width-7:
+                caption=part['display']
+            text(m,caption,cx,yy,child_width-7,min(13,(step-10)*.68),True,part['ink'],True)
         return
+    line(m,x+12,y+head,x+w-12,y+head,p['stroke'],.8)
     flow='  →  '.join(s for s in (p['src'],p['dst']) if s)
     labels=[s for s in (p['op'],p['role'],flow) if s and units(s)*8<=width]
     if not labels and p['detail']:
         labels=[min(p['detail'],key=len)]
     labels=labels[:max(1,int(free/17))]
     for i,s in enumerate(labels):
-        text(m,s,tx,y+head+free*(i+.5)/len(labels),width,min(14,free/len(labels)*.65),
-             i==0,accent if s==flow else INK)
+        text(m,s,cx,y+head+free*(i+.5)/len(labels),width,min(14,free/len(labels)*.65),
+             i==0,ink)
 
 
 def network(nodes,links,depth,bg):
     layout=arrange(nodes,links,depth,66)
     for p in nodes:
-        i=depth[p['name']]
-        color=PALETTE[i%len(PALETTE)]
-        if layout=='folded':
-            color=PALETTE[0 if p['cx']<480 else 1 if p['cx']>480 else 2]
-        network_block(p,color)
+        position(p,p['cx'],p['cy'],p['w']*p['scale'],p['h'])
+        network_block(p)
     paths=route(nodes,links)
     if layout=='folded':
         lookup={p['name']:p for p in nodes}
@@ -180,6 +151,8 @@ def sections(nodes,depth):
     if max(map(len,groups))>5:
         return [ordered[i:i+5] for i in range(0,len(ordered),5)]
     return groups
+
+
 def framework(nodes,links,depth,bg):
     groups=sections(nodes,depth)
     pitch=922/len(groups)
@@ -187,22 +160,20 @@ def framework(nodes,links,depth,bg):
         center=480+(i-(len(groups)-1)/2)*pitch
         color=PALETTE[i]
         width=min(pitch-16,520)
-        rect(bg,center-width/2,76,width,395,tint(color,.935),tint(color,.67),11)
         tags=list(dict.fromkeys(phase(p) for p in group if phase(p)))
-        title='与'.join(tags[:2]) if tags else ' / '.join(p['name'] for p in group[:2])
+        title='与'.join(tags[:2]) if tags else ' / '.join(p['display'] for p in group[:2])
         text(bg,chr(65+i)+'    '+title,center,101,width-16,17,True,color)
         line(bg,center-width/2+16,124,center+width/2-16,124,tint(color,.68))
         step=337/len(group)
         for j,p in enumerate(group):
             cy=130+step*(j+.5)
-            w=width-44
+            w=(width-44)*p['scale']
             h=min(step-25,179 if p['detail'] else 90)
             position(p,center,cy,w,h)
             x,y=p['x'],p['y']
             m=p['marks']
-            rect(m,x,y,w,h,tint(p['fill'],.88),blend(p['stroke'],color,.6),7,1.2)
-            rect(m,x+3,y+6,4,h-12,color,r=2)
-            rows=[p['name']]
+            source_box(m,p,x,y,w,h)
+            rows=[p['display']]
             options=[p['role'],p['op']]
             if p['src'] or p['dst']:
                 options.append('  →  '.join(s for s in [p['src'],p['dst']] if s))
@@ -214,9 +185,9 @@ def framework(nodes,links,depth,bg):
             interval=min(29,(h-4)/len(rows))
             for k,s in enumerate(rows):
                 yy=cy+(k-(len(rows)-1)/2)*interval
-                text(m,s,center+2,yy,w-22,17 if not k else 13,k==0,color if not k else SUB,k==0)
+                text(m,s,center+2,yy,w-22,17 if not k else 13,k==0,p['ink'],k==0)
                 if k==0 and len(rows)>1 and interval>=25:
-                    line(m,x+17,yy+14,x+w-17,yy+14,tint(color,.74))
+                    line(m,x+17,yy+14,x+w-17,yy+14,p['stroke'])
     return 'functional-groups',route(nodes,links)
 
 
@@ -237,17 +208,16 @@ def pipeline(nodes,links,depth,bg):
         for j,p in enumerate(rank):
             d=depth[p['name']]
             cx=480+(j-(len(rank)-1)/2)*cell
-            w=min(cell-46,578)
+            w=min(cell-46,578)*p['scale']
             h=min(90,pitch-25)
             position(p,cx,cy,w,h)
             x,y=p['x'],p['y']
             m=p['marks']
-            color=PALETTE[d%len(PALETTE)]
-            rect(m,x,y,w,h,tint(blend(p['fill'],color),.88),color, min(17,h/3),1.3)
+            color=p['ink']
+            source_box(m,p,x,y,w,h)
             badge=min(32,h-10)
             left=x+badge/2+12
-            rect(m,left-badge/2,cy-badge/2,badge,badge,color,oval=True)
-            text(m,f'{d+1:02d}' if links else chr(65+nodes.index(p)),left,cy,badge-3,12,True,'FFFFFF')
+            text(m,f'{d+1:02d}' if links else chr(65+nodes.index(p)),left,cy,badge-3,14,True,color)
             start=left+badge/2+8
             span=x+w-start-8
             src=p['src'] or '、'.join(p['parents'])
@@ -257,21 +227,21 @@ def pipeline(nodes,links,depth,bg):
             detail=p['op'] or p['role']
             if w>=400:
                 title_w=min(145,span*.34)
-                line(m,start+title_w,cy-h*.33,start+title_w,cy+h*.33,tint(color,.58))
-                text(m,p['name'],start+title_w/2-3,cy,title_w-10,16,True,color,True)
+                line(m,start+title_w,cy-h*.33,start+title_w,cy+h*.33,p['stroke'])
+                text(m,p['display'],start+title_w/2-3,cy,title_w-10,16,True,color,True)
                 tx=start+title_w+(span-title_w)/2
                 io='  →  '.join(s for s in (src,dst) if s)
                 extra=io if io!=detail else ''
                 if not detail:
                     detail,extra=extra,''
-                text(m,detail,tx,cy-(10 if extra else 0),span-title_w-14,13,True)
-                text(m,extra,tx,cy+10,span-title_w-14,12,False,SUB)
+                text(m,detail,tx,cy-(10 if extra else 0),span-title_w-14,13,True,color)
+                text(m,extra,tx,cy+10,span-title_w-14,12,False,color)
             else:
                 extra=detail or src
                 if units(extra)*8>span:
                     extra=p['role'] or dst
-                text(m,p['name'],start+span/2,cy-(9 if extra else 0),span,15,True,color,True)
-                text(m,extra,start+span/2,cy+10,span,11,False,SUB)
+                text(m,p['display'],start+span/2,cy-(9 if extra else 0),span,15,True,color,True)
+                text(m,extra,start+span/2,cy+10,span,11,False,color)
     paths=route(nodes,links)
     if not compact and all(len(rank)==1 for rank in ranks):
         lookup={p['name']:p for p in nodes}
@@ -282,8 +252,9 @@ def pipeline(nodes,links,depth,bg):
             A,B=lookup[a],lookup[b]
             right=lane%2==0
             edge=A['x']+A['w'] if right else A['x']
-            track=edge+(1 if right else -1)*(100+16*((lane//2)%4))
-            paths[i]=[[edge,A['cy']],[track,A['cy']],[track,B['cy']],[edge,B['cy']]]
+            dest=B['x']+B['w'] if right else B['x']
+            track=480+(1 if right else -1)*(382+16*((lane//2)%4))
+            paths[i]=[[edge,A['cy']],[track,A['cy']],[track,B['cy']],[dest,B['cy']]]
             lane+=1
     return 'execution-flow',paths
 
@@ -297,6 +268,9 @@ def compose(nodes,links,graph):
         title=''
     text(bg,(title+'   ·   ' if title else '')+TYPES[pattern],480,31,870,23,True)
     for p in nodes:
+        for region in [p,*p.get('layers',[])]:
+            region.setdefault('display',region['name'])
+            region.setdefault('scale',1)
         info(p,graph)
     report(81,'按'+TYPES[pattern]+'组织模块与功能说明')
     layout,paths={'architecture':network,'framework':framework,'pipeline':pipeline}[pattern](nodes,links,depth,bg)

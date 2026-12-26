@@ -1,6 +1,9 @@
-"""Check configuration locally without displaying credentials or making a request."""
-from language import MODEL, available
+"""Check the operator configuration without exposing the service or sending credentials."""
+from language import base_url, unencrypted
 
 if __name__ == '__main__':
-    print('GPT model:', MODEL)
-    print('OPENAI_API_KEY configured' if available() else 'Set OPENAI_API_KEY or enter a temporary key in the local UI.')
+    try:
+        base_url()
+        print('Model service configured. Transport:', 'HTTP (plaintext)' if unencrypted() else 'HTTPS')
+    except ValueError:
+        print('Set IA_MODEL_BASE_URL or create .env.model-url next to app.py.')

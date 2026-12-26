@@ -46,44 +46,48 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(g['nodes'],['Encoder'])
         self.assertEqual(g['edges'],[])
 
-    def test_gpt_stream_and_grounding(self):
+    @patch.dict('os.environ',{'IA_MODEL_BASE_URL':'https://models.example'})
+    def test_model_stream_and_grounding(self):
         import language
         answer=dict(task='图像分割',method='编码并解码',innovation='',
                     modules=[dict(name='Encoder',phase='编码',input='image',output='z',function='提取特征'),
                              dict(name='Decoder',phase='解码',input='z',output='unknown',function='还原结果')],
                     edges=[dict(source='Encoder',target='Decoder',label='z')])
-        with patch('language.requests.post') as post:
+        with patch('language.requests.Session.post') as post:
             response=post.return_value.__enter__.return_value
             response.status_code=200
+            response.headers={}
             response.iter_lines.return_value=[
-                b'data: '+json.dumps(dict(type='response.output_text.delta',delta=json.dumps(answer))).encode(),
-                b'data: {"type":"response.completed"}']
-            g,_=extract('Encoder transforms image into z. Decoder receives z.',True,'pipeline','temporary-key')
+                b'data: '+json.dumps(dict(choices=[dict(delta=dict(content=json.dumps(answer)))])).encode(),
+                b'data: [DONE]']
+            g,_=extract('Encoder transforms image into z. Decoder receives z.',True,'pipeline','temporary-key','selected-model')
             req=post.call_args.kwargs
-            self.assertFalse(req['json']['store'])
-            self.assertTrue(req['json']['text']['format']['strict'])
-            self.assertIn(language.FOCUS['pipeline'],req['json']['instructions'])
+            self.assertEqual(req['json']['model'],'selected-model')
+            self.assertFalse(req['allow_redirects'])
+            self.assertIn(language.FOCUS['pipeline'],req['json']['messages'][0]['content'])
             self.assertNotIn('temporary-key',str(g))
             self.assertEqual(g['transfers'],[dict(pair=['Encoder','Decoder'],label='z')])
             self.assertNotIn('output',g['facts']['Decoder'])
-            self.assertIn('GPT',g['reader'])
+            self.assertIn('selected-model',g['reader'])
 
-    def test_gpt_failure(self):
+    @patch.dict('os.environ',{'IA_MODEL_BASE_URL':'https://models.example'})
+    def test_model_failure(self):
         import language
-        with patch('language.requests.post') as post:
+        with patch('language.requests.Session.post') as post:
             response=post.return_value.__enter__.return_value
             response.status_code=401
             with self.assertRaisesRegex(ValueError,'401'):
-                language.read('example','architecture','temporary-key')
+                language.read('example','architecture','temporary-key','my-model')
             response.status_code=200
-            response.iter_lines.return_value=[b'data: {"type":"response.incomplete"}']
+            response.headers={}
+            response.iter_lines.return_value=[]
             with self.assertRaisesRegex(ValueError,'完整'):
-                language.read('example','framework','temporary-key')
+                language.read('example','framework','temporary-key','my-model')
 
     def test_layouts_do_not_invent_edges(self):
         for pattern in ('architecture','framework','pipeline'):
             for count in (1,4,9,24):
-                parts=[dict(name='Layer'+str(i),aspect=2,rounded=False,fill='FFFFFF',stroke='223344') for i in range(count)]
+                parts=[dict(key='src',box=i,ink='223344',name='Layer'+str(i),aspect=2,rounded=False,fill='FFFFFF',stroke='223344') for i in range(count)]
                 for connected in (False,True):
                     edges=[[a['name'],b['name']] for a,b in zip(parts,parts[1:])] if connected else []
                     plan=place(parts,edges,{'pattern':pattern})
@@ -142,7 +146,7 @@ class ModelTests(unittest.TestCase):
     def test_route_geometry(self):
         for n in [4,7,12,24]:
             names = [str(i) for i in range(n)]
-            nodes = [dict(name=x,aspect=2,rounded=False,fill='FFFFFF',stroke='223344') for x in names]
+            nodes = [dict(key='src',box=i,ink='223344',name=x,aspect=2,rounded=False,fill='FFFFFF',stroke='223344') for i,x in enumerate(names)]
             edges = [[str(i),str(i+1)] for i in range(n-1)]+[['0',str(n-1)]]
             if n == 4:
                 edges = [['0','1'],['0','2'],['1','3'],['2','3']]
@@ -228,8 +232,37 @@ class WebTests(unittest.TestCase):
         res = self.client.post('/search',data={'file':(io.BytesIO(content),'a.py')})
         self.assertEqual(res.json['graph']['edges'],[['encoder','decoder']])
 
-    def test_gpt_is_explicit(self):
-        with patch.dict('os.environ',{'OPENAI_API_KEY':''}),patch('language.requests.post') as post:
+    @patch.dict('os.environ',{'IA_MODEL_BASE_URL':'http://models.example/v1','OPENAI_API_KEY':'never-forward'})
+    def test_models_bound_to_key(self):
+        with patch('language.requests.Session.get') as get,patch('language.requests.Session.post') as post:
+            listing=get.return_value.__enter__.return_value
+            listing.status_code=200
+            listing.json.return_value={'data':[{'id':m} for m in ('Z','A','A','http://models.example','models.example')]}
+            self.assertEqual(self.client.post('/models').status_code,400)
+            get.assert_not_called()
+            result=self.client.post('/models',data={'api_key':'temporary-key'})
+            self.assertEqual(result.json['models'],['A','Z'])
+            self.assertEqual(get.call_args.args[0],'http://models.example/v1/models')
+            self.assertNotIn('models.example',self.client.get('/').text)
+            self.assertNotIn('temporary-key',result.text)
+            args={'text':'encoder -> decoder','deep':'1','model':'unknown','api_key':'temporary-key'}
+            self.assertEqual(self.client.post('/search',data=args).status_code,400)
+            args.update(model='Z',api_key='different-key')
+            self.assertEqual(self.client.post('/search',data=args).status_code,400)
+            post.assert_not_called()
+            response=post.return_value.__enter__.return_value
+            response.status_code=200
+            response.headers={'Content-Type':'application/json'}
+            response.json.return_value={'choices':[{'message':{'content':'{"modules":[],"edges":[]}'}}]}
+            args.update(api_key='temporary-key')
+            output=self.client.post('/search',data=args)
+            self.assertIn('Z',output.json['graph']['reader'])
+            self.assertEqual(post.call_args.kwargs['json']['model'],'Z')
+            self.assertNotIn('temporary-key',output.text)
+            self.assertNotIn('models.example',output.text)
+
+    def test_deep_is_explicit(self):
+        with patch.dict('os.environ',{'OPENAI_API_KEY':''}),patch('language.requests.Session.post') as post:
             res=self.client.post('/search',data={'text':'Encoder','deep':'1'})
             self.assertEqual(res.status_code,400)
             res=self.client.post('/search',data={'text':'Encoder','deep':'1','api_key':'key'},
@@ -251,12 +284,33 @@ class WebTests(unittest.TestCase):
                 plan=self.client.post('/generate',json={'ticket':r['ticket'],'ids':[key],'pattern':'bogus'}).json
             self.assertEqual(plan['pattern'],pattern)
             layouts.add(plan['layout'])
-            doc=self.client.get('/pptx/'+r['ticket']+'/'+plan['version'])
+            with patch('slides.regions',return_value=parts):
+                doc=self.client.get('/pptx/'+r['ticket']+'/'+plan['version'])
             self.assertIn(pattern+'.pptx',doc.headers['Content-Disposition'])
             deck=Presentation(io.BytesIO(doc.data))
             self.assertEqual(len(deck.slides),1)
             self.assertEqual(len([s for s in deck.slides[0].shapes if hasattr(s,'shapes')]),3)
         self.assertEqual(len(layouts),3)
+
+    def test_only_selected_regions_and_cross_source_composition(self):
+        from slides import customize,validate_sources,source_id
+        for pattern in ('architecture','framework','pipeline'):
+            options={i+'#0':dict(key=i,box=0,bounds=[1,2,30,45],label=i,fill='CCEEFF',
+                          stroke='222222',rounded=True,aspect=2,ink='223344') for i in ('A','B','C')}
+            picked=[dict(options[k],name=n) for k,n in [('A#0','encoder'),('B#0','decoder')]]
+            for change in [{'9':{}},{'0':{'source':'unknown#3'}},{'0':{'source':'B#0'}}]:
+                with self.assertRaises(ValueError):
+                    customize([p.copy() for p in picked],options,change)
+            customize(picked,options,{'0':dict(display='输入编码',shape='square',width=85,source='C#0')})
+            plan=place(picked,[['encoder','decoder']],{'pattern':pattern})
+            validate_sources(plan,options)
+            shapes=[m for p in picked for m in p['marks'] if m.get('source')]
+            self.assertEqual([s['source'] for s in shapes],['C#0','B#0'])
+            self.assertEqual(shapes[0]['r'],0)
+            self.assertIn('输入编码',[m.get('text') for m in picked[0]['marks']])
+            picked[0]['marks'].append(dict(kind='rect'))
+            with self.assertRaises(ValueError):
+                validate_sources(plan,options)
 
     def test_pdf(self):
         with patch('app.searcher', Search(ROWS)):

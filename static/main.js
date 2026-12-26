@@ -7,15 +7,38 @@ const elem = (tag, text='', css='') => {
 let page=0,searching=false,queryVersion=0,ticket='',candidates=[],selection=new Set();
 const typeNames={architecture:'模型结构图',pipeline:'流程图',framework:'方法框架图'};
 const controls=$('query').elements;
-function syncGPT(){
-  $('credentials').hidden=!$('deep').checked;
-  if($('apiKey')){
-    $('apiKey').disabled=!$('deep').checked;
-    $('apiKey').required=$('deep').checked;
-    if(!$('deep').checked)$('apiKey').value='';
-  }
+let modelRequest=0;
+function resetModels(){
+  ++modelRequest;
+  $('modelStatus').textContent='';
+  $('model').replaceChildren(new Option('请选择解析模型',''));
+  $('model').disabled=true;
+  $('fetchModels').disabled=!$('deep').checked||!$('apiKey').value.trim();
 }
-$('deep').onchange=()=>{syncGPT();load();};
+function syncAnalysis(){
+  const enabled=$('deep').checked;
+  $('credentials').hidden=!enabled;
+  $('apiKey').disabled=!enabled;
+  $('apiKey').required=$('model').required=enabled;
+  $('apiKey').value='';
+  resetModels();
+}
+$('deep').onchange=()=>{syncAnalysis();load();};
+$('apiKey').oninput=resetModels;
+$('fetchModels').onclick=async()=>{
+  const current=++modelRequest;
+  $('fetchModels').disabled=$('model').disabled=true;
+  $('modelStatus').textContent='正在获取可用模型…';
+  try{
+    const data=await get('/models',{method:'POST',body:new URLSearchParams({api_key:$('apiKey').value.trim()})});
+    if(current!==modelRequest)return;
+    $('model').replaceChildren(new Option('请选择解析模型',''),...data.models.map(id=>new Option(id,id)));
+    $('model').disabled=false;
+    $('modelStatus').textContent='获取到 '+data.models.length+' 个模型，请选择支持文本对话的模型。检索提交后会清空密钥。';
+  }catch(e){
+    if(current===modelRequest)$('modelStatus').textContent=e.message;
+  }finally{if(current===modelRequest)$('fetchModels').disabled=false;}
+};
 function selectMode(){
   const mode=controls.mode.value, textMode=mode==='text', doc=mode==='document';
   $('text').disabled=$('text').hidden=!textMode;
@@ -93,6 +116,10 @@ function renderCards(rows){
   });
 }
 async function load(isSearch=false, requestedPage=0){
+  if(isSearch && $('deep').checked && ($('model').disabled || !$('model').value)){
+    $('modelStatus').textContent='请填写专用密钥，获取模型后选择解析模型。';
+    $('credentials').scrollIntoView({block:'nearest'});return;
+  }
   const serial=++queryVersion;
   building=false;
   $('parseMeter').hidden=$('buildMeter').hidden=true;
@@ -104,7 +131,7 @@ async function load(isSearch=false, requestedPage=0){
   $('submit').disabled=true;
   try{
     const form=new FormData($('query'));
-    if(isSearch && $('apiKey'))$('apiKey').value='';
+    if(isSearch && $('deep').checked){$('apiKey').value='';resetModels();}
     for(const [k,v] of Object.entries(filters))form.set(k,v);
     const data=isSearch?await tracked('/search',{method:'POST',body:form},$('parseMeter'),'解析资料',serial):
       await get('/browse?'+new URLSearchParams({...filters,page}));
@@ -122,7 +149,7 @@ async function load(isSearch=false, requestedPage=0){
   }finally{if(serial===queryVersion)$('submit').disabled=false;}
 }
 $('query').onsubmit=e=>{e.preventDefault();load(true);};
-$('query').onreset=()=>setTimeout(()=>{$('venue').value='';syncGPT();selectMode();load();});
+$('query').onreset=()=>setTimeout(()=>{$('venue').value='';syncAnalysis();selectMode();load();});
 // A filter change must never silently trigger another paid request.
 function filterChanged(){load(searching&&!$('deep').checked);}
 $('venue').onchange=filterChanged;
@@ -162,7 +189,7 @@ function describe(g){
     if(text)host.append(elem('p',name+'　'+text));
   }
   if(g.evidence)host.append(elem('p','原文摘录　'+g.evidence));
-  if(g.reader.startsWith('GPT'))host.append(elem('small','GPT 归纳可能有误，请结合原文核对。'));
+  if(g.reader.startsWith('深度分析'))host.append(elem('small','模型归纳可能有误，请结合原文核对。'));
   if(g.nodes.length){
     const more=elem('details');
     more.append(elem('summary','识别到 '+g.nodes.length+' 个模块 · 查看作用和依赖'));
@@ -179,7 +206,7 @@ function syncPick(){
   $('generate').disabled=building||!selection.size;
   $('all').disabled=$('back').disabled=building;
   $('download').setAttribute('aria-disabled',String(building));
-  for(const el of document.querySelectorAll('article button,.origin select'))el.disabled=building;
+  for(const el of document.querySelectorAll('article button,.origin select,.origin input,.origin button'))el.disabled=building;
   for(const b of document.querySelectorAll('article button')){
     const on=selection.has(b.dataset.id);
     b.setAttribute('aria-pressed',on);b.closest('article').classList.toggle('chosen',on);
@@ -190,7 +217,7 @@ $('all').onclick=()=>{
   selection=new Set(selection.size===candidates.length?[]:candidates.map(c=>c.id));syncPick();
 };
 $('generate').onclick=()=>generate({});
-async function generate(overrides){
+async function generate(edits){
   const serial=queryVersion;
   if(building)return;
   building=true;syncPick();
@@ -198,7 +225,7 @@ async function generate(overrides){
   const ids=[...selection];
   const meter=$('preview').hidden?$('buildMeter'):$('previewMeter');
   try{
-    const plan=await tracked('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,overrides})},meter,'生成'+typeNames[controls.pattern.value],serial);
+    const plan=await tracked('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,edits})},meter,'生成'+typeNames[controls.pattern.value],serial);
     if(serial===queryVersion)draw(plan);
   }catch(e){
     if(serial===queryVersion){
@@ -234,7 +261,7 @@ function draw(plan){
       svg.append(svgNode('line',{x1:m.a[0],y1:m.a[1],x2:m.b[0],y2:m.b[1],stroke:'#'+m.color,'stroke-width':m.weight}));
       return;
     }
-    const attrs={fill:'#'+m.fill,stroke:m.stroke?'#'+m.stroke:'none','stroke-width':m.weight};
+    const attrs={'data-source':m.source,fill:'#'+m.fill,stroke:m.stroke?'#'+m.stroke:'none','stroke-width':m.weight};
     svg.append(m.kind==='oval'?svgNode('ellipse',{...attrs,cx:m.x+m.w/2,cy:m.y+m.h/2,rx:m.w/2,ry:m.h/2}):
       svgNode('rect',{...attrs,x:m.x,y:m.y,width:m.w,height:m.h,rx:m.r}));
   }
@@ -242,35 +269,47 @@ function draw(plan){
   plan.lines.forEach((line,i)=>arrow(line,plan.skips.includes(i)?'216D68':'405668'));
   plan.annotations.forEach(write);
   $('origins').replaceChildren();
-  const chosen=Object.fromEntries(plan.nodes.map(n=>[n.name,n.key+'#'+n.box]));
-  for(const m of plan.nodes){
-    m.marks.forEach(paint);
+  const parts=plan.nodes.flatMap(n=>[n,...(n.layers||[])]);
+  const chosen=Object.fromEntries(parts.map(n=>[n.slot,{
+    source:n.key+'#'+n.box,display:n.display,shape:n.shape,width:Math.round(n.scale*100)
+  }]));
+  for(const n of plan.nodes)n.marks.forEach(paint);
+  for(const m of parts){
     const row=candidates.find(c=>c.id===m.key);
     const box=elem('div','','origin'),pic=elem('canvas'),photo=new Image(),desc=elem('div');
     const [x,y,r,b]=m.bounds;pic.width=r-x;pic.height=b-y;pic.onclick=()=>zoom(m.key);
     photo.onload=()=>pic.getContext('2d').drawImage(photo,x,y,r-x,b-y,0,0,r-x,b-y);
     photo.src='/image/'+m.key;
     const a=elem('a',row.title+' ↗');a.href=row.paper;a.target='_blank';a.rel='noopener noreferrer';
-    desc.append(elem('strong',m.label+' → '+m.name),a);
+    desc.append(elem('strong',(m.slot.includes('.')?'子模块 · ':'')+m.label+' → '+m.display),a);
     const change=elem('select');
     change.setAttribute('aria-label','更换 '+m.name+' 的参考模块');
     for(const opt of plan.options){
       const option=elem('option','图 '+([...selection].indexOf(opt.key)+1)+' · '+opt.label+' (#'+opt.box+')');
-      option.value=opt.id;option.selected=opt.id===chosen[m.name];change.append(option);
+      option.value=opt.id;option.selected=opt.id===chosen[m.slot].source;change.append(option);
     }
-    change.onchange=async()=>{
-      const next={...chosen};
-      const swap=Object.keys(next).find(k=>next[k]===change.value);
-      if(swap)next[swap]=next[m.name];
-      next[m.name]=change.value;change.disabled=true;
-      await generate(next);change.value=chosen[m.name];change.disabled=false;
+    const name=elem('input'), shape=elem('select'), width=elem('select'), apply=elem('button','应用');
+    name.type='text';name.maxLength=64;name.value=m.display;
+    name.setAttribute('aria-label',m.name+' 展示名称');
+    shape.setAttribute('aria-label',m.name+' 形状');
+    width.setAttribute('aria-label',m.name+' 宽度');
+    for(const [value,caption] of [['original','原形状'],['square','直角'],['round','圆角']]){
+      shape.add(new Option(caption,value));
+    }
+    for(const size of [85,100,105])width.add(new Option('宽 '+size+'%',size));
+    shape.value=m.shape;width.value=chosen[m.slot].width;
+    const edit=elem('div','','moduleEdit');
+    edit.append(name,shape,width,apply);desc.append(change,edit);
+    const save=async()=>{
+      const next=structuredClone(chosen);
+      const swap=Object.values(next).find(v=>v.source===change.value);
+      if(swap)swap.source=chosen[m.slot].source;
+      next[m.slot]={source:change.value,display:name.value,shape:shape.value,width:Number(width.value)};
+      await generate(next);
+      change.value=chosen[m.slot].source;
     };
-    desc.append(change);
-    for(const layer of m.layers||[]){
-      const source=candidates.find(c=>c.id===layer.key);
-      const detail=elem('button',layer.label+' → '+layer.name+' · 图 '+([...selection].indexOf(layer.key)+1)+' #'+layer.box+(layer.weak?'（请核对）':''),'link');
-      detail.title=source.title;detail.onclick=()=>zoom(layer.key);desc.append(detail,elem('br'));
-    }
+    change.onchange=apply.onclick=save;
+    name.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)save();};
     if(m.weak)desc.append(elem('small','名称相似度低，请核对'));
     box.append(pic,desc);$('origins').append(box);
   }
@@ -280,5 +319,5 @@ function draw(plan){
   $('searchView').hidden=true;$('preview').hidden=false;window.scrollTo(0,0);
 }
 $('back').onclick=()=>{$('preview').hidden=true;$('searchView').hidden=false;$('heading').scrollIntoView();};
-syncGPT();selectMode();
+syncAnalysis();selectMode();
 load();

@@ -119,7 +119,7 @@ def code_roles(source):
     return mapped
 
 
-def extract(source,deep,pattern='architecture',api_key=''):
+def extract(source,deep,pattern='architecture',api_key='',model=''):
     report(28, "筛选全文证据")
     evidence=pick_evidence(source)
     report(39, "识别模块与数据依赖")
@@ -129,9 +129,9 @@ def extract(source,deep,pattern='architecture',api_key=''):
     mapped=code_roles(source) if 'self.' in source else {}
     obj={}
     if deep:
-        report(43, "整理 GPT 分析材料")
+        report(43, "整理深度分析材料")
         material=evidence+'\n已识别的模块名：'+'、'.join(graph['nodes'])
-        obj=language.read(material,pattern,api_key)
+        obj=language.read(material,pattern,api_key,model)
     graph.update(pattern=pattern or 'architecture', facts={}, transfers=[])
     report(79, "核对模块名称与功能")
     functions={}
@@ -164,7 +164,7 @@ def extract(source,deep,pattern='architecture',api_key=''):
             if caption and caption in source:
                 graph['transfers'].append(dict(pair=pair,label=caption))
     if inferred:
-        graph['note']='GPT 从资料归纳的依赖，需核对。' if graph['edges'] else '没有可靠的直接连接证据，预览不补画连线。'
+        graph['note']='模型从资料归纳的依赖，需核对。' if graph['edges'] else '没有可靠的直接连接证据，预览不补画连线。'
     graph['functions']={}
     for name in graph['nodes']:
         keys=terms(name)
@@ -176,12 +176,12 @@ def extract(source,deep,pattern='architecture',api_key=''):
     graph.update(task=clean_value(obj.get('task'),100),innovation=(clean_value(obj.get('innovation')) or evidence_for(NOVEL)) if re.search(NOVEL,source,re.I) else '',
                  method=clean_value(obj.get('method')) or evidence_for(METHOD),
                  evidence=evidence_for(NOVEL) or evidence_for(METHOD),
-                 reader='GPT 深度分析 · '+language.MODEL if obj else '静态分析与原文摘录')
+                 reader='深度分析 · '+model if obj else '静态分析与原文摘录')
     return graph,evidence
 
 
-def retrieve(searcher,source,pattern,venue,refs,deep,api_key=''):
-    graph,evidence=extract(source,deep,pattern,api_key)
+def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model=''):
+    graph,evidence=extract(source,deep,pattern,api_key,model)
     functions=' '.join(graph['functions'].values())
     focus=' '.join([graph['task'],graph['innovation'],graph['method'],functions])
     phrases=[s for s in [evidence[:500],focus[:530],functions[:400],graph['method']] if s.strip()]

@@ -116,6 +116,62 @@ def expand(graph, picked, parts):
         free = [p for p in free if (p['key'],p['box']) not in occupied]
 
 
+def source_id(p):
+    return p['key']+'#'+str(p['box'])
+
+
+def customize(picked,options,edits):
+    """Apply user choices only to existing slots. Keep dataflow names immutable."""
+    slots={}
+    for i,p in enumerate(picked):
+        slots[str(i)]=p
+        for j,child in enumerate(p.get('layers',[])):
+            slots[f'{i}.{j}']=child
+    if not isinstance(edits,dict) or edits.keys()-slots.keys():
+        raise ValueError('不能新增模块，请重新选择参考区域。')
+    for slot,p in slots.items():
+        change=edits.get(slot,{})
+        if not isinstance(change,dict) or change.keys()-{'source','display','shape','width'}:
+            raise ValueError('无法识别模块设置。')
+        ref=change.get('source',source_id(p))
+        if not isinstance(ref,str) or ref not in options:
+            raise ValueError('该区域不属于本次勾选的候选图。')
+        if ref!=source_id(p):
+            p.update(options[ref])
+            p['weak']=False
+        name=change.get('display',p['name'])
+        shape=change.get('shape','original')
+        width=change.get('width',100)
+        if (not isinstance(name,str) or not name.strip() or len(name)>64 or not name.isprintable()
+                or shape not in ('original','round','square') or width not in (85,100,105)):
+            raise ValueError('请检查展示名称、形状和宽度。')
+        p.update(slot=slot,display=name.strip(),shape=shape,scale=width/100)
+        if shape!='original':
+            p['rounded']=shape=='round'
+    if len({source_id(p) for p in slots.values()})!=len(slots):
+        raise ValueError('同一个原图区域不能被多个模块占用，请更换来源。')
+
+
+def validate_sources(plan,options):
+    """Require one unique selected region per module outline, including children."""
+    used=set()
+    if any(m['kind'] not in ('text','line') for m in plan['background']+plan['annotations']):
+        raise ValueError('存在没有来源的图形。')
+    for p in plan['nodes']:
+        refs=[p,*p.get('layers',[])]
+        boxes=[m for m in p['marks'] if m['kind'] not in ('text','line')]
+        if len(boxes)!=len(refs):
+            raise ValueError('模块数量与原图区域不一致。')
+        for part,box in zip(refs,boxes):
+            ref=source_id(part)
+            original=options.get(ref)
+            if (ref in used or not original or box.get('source')!=ref or box['kind']!='rect'
+                    or any(part[k]!=original[k] for k in ('bounds','label','fill','stroke'))
+                    or any(box[k]!=original[k] for k in ('fill','stroke'))):
+                raise ValueError('模块来源无效，请重新选择候选图。')
+            used.add(ref)
+
+
 def powerpoint(plan,items):
     deck=Presentation()
     deck.slide_width=Pt(960)
@@ -159,6 +215,7 @@ def powerpoint(plan,items):
         oval=m['kind']=='oval'
         kind=MSO_SHAPE.OVAL if oval else MSO_SHAPE.ROUNDED_RECTANGLE if m['r'] else MSO_SHAPE.RECTANGLE
         shape=shapes.add_shape(kind,*[Pt(m[k]) for k in ('x','y','w','h')])
+        shape.name='Reference '+m['source']
         if m['r'] and not oval:
             shape.adjustments[0]=m['r']/min(m['w'],m['h'])
         shape.shadow.inherit=False
@@ -172,7 +229,7 @@ def powerpoint(plan,items):
 
     def cite(p):
         row=items[p['key']]
-        notes.append(f"{p['name']} ← {p['label']} | {row['title']} | {row['paper']} | {p['bounds']}")
+        notes.append(f"{p['display']} ({p['name']}) ← {p['label']} | {source_id(p)} | {row['title']} | {row['paper']} | {p['bounds']}")
 
     for mark in plan['background']:
         paint(slide.shapes,mark)
@@ -184,7 +241,7 @@ def powerpoint(plan,items):
     for p in plan['nodes']:
         cite(p)
         group=slide.shapes.add_group_shape()
-        group.name=f"{p['name']} | {p['key']} #{p['box']}"
+        group.name=f"{p['display']} | {p['key']} #{p['box']}"
         for m in p['marks']:
             paint(group.shapes,m)
         for child in p.get('layers',[]):
@@ -231,7 +288,9 @@ def register(app,items):
             overrides=data.get('overrides',{})
             if not isinstance(overrides,dict) or any(not isinstance(v,str) for v in overrides.values()):
                 raise ValueError("无效的参考模块。")
-            options={p['key']+'#'+str(p['box']):p for p in parts}
+            if overrides.keys()-set(state['graph']['nodes']):
+                raise ValueError('只能替换已有模块。')
+            options={source_id(p):p for p in parts}
             for i,p in enumerate(picked):
                 if p['name'] in overrides:
                     candidate=options.get(overrides[p['name']])
@@ -243,9 +302,11 @@ def register(app,items):
             pattern=state['graph']['pattern']
             if pattern == 'architecture':
                 expand(state['graph'],picked,parts)
+            customize(picked,options,data.get('edits',{}))
             report(76,'编排'+TYPES[pattern])
             plan=place(picked,state['graph']['edges'],state['graph'])
             report(94,'核对来源并整理单页预览')
+            validate_sources(plan,options)
             used={r['key'] for p in picked for r in [p,*p.get('layers',[])]}
             plan['unused']=[items[k]['title'] for k in keys if k not in used]
             plan['options']=[dict(id=k,label=p['label'],key=p['key'],box=p['box']) for k,p in options.items()]
@@ -261,6 +322,12 @@ def register(app,items):
         if not state or time.monotonic()-state['time']>3600 or not state['plan'] or state['plan']['version']!=version:
             return jsonify(error='预览已过期，请重新生成。'),404
         plan=state['plan']
+        try:
+            options={source_id(p):p for k in {s['key'] for s in plan['options']} if k in state['ids']
+                     for p in regions(IMAGES/items[k]['file'])}
+            validate_sources(plan,options)
+        except ValueError as exc:
+            return jsonify(error=str(exc)),400
         return send_file(powerpoint(plan,items),download_name='inspiration_agent_'+plan['pattern']+'.pptx',
                          as_attachment=True,mimetype='application/vnd.openxmlformats-officedocument.presentationml.presentation')
     return remember

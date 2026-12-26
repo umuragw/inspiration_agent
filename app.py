@@ -1,4 +1,8 @@
 import json
+import hmac
+import secrets
+import time
+from collections import OrderedDict
 import re
 from pathlib import Path
 from threading import Lock
@@ -47,7 +51,36 @@ def too_large(error):
 
 @app.get("/")
 def home():
-    return render_template("index.html", total=len(items),llm=language.available(),model=language.MODEL, venues=sorted({r["venue"] for r in items.values()}))
+    return render_template("index.html", total=len(items),plaintext=language.unencrypted(), venues=sorted({r["venue"] for r in items.values()}))
+
+
+# Short-lived model lists are bound to the service and the requesting key.
+model_lists = OrderedDict()
+model_secret = secrets.token_bytes(32)
+
+
+def check_client(key):
+    if request.headers.get('Origin') not in (None,request.host_url.rstrip('/')) or request.headers.get('Sec-Fetch-Site')=='cross-site':
+        raise ValueError('请从本机页面提交。')
+    if not language.available(key):
+        raise ValueError('请填写此服务的专用 API Key。')
+    return hmac.digest(model_secret,(language.base_url()+'\n'+key.strip()).encode(),'sha256')
+
+
+@app.post('/models')
+def models():
+    key = request.form.get('api_key','')
+    try:
+        handle = check_client(key)
+        names = language.list_models(key)
+        with cache_lock:
+            model_lists[handle] = (time.monotonic()+900, set(names))
+            model_lists.move_to_end(handle)
+            while len(model_lists)>32:
+                model_lists.popitem(last=False)
+        return jsonify(models=names),200,{'Cache-Control':'no-store'}
+    except ValueError as exc:
+        return jsonify(error=str(exc)),400
 
 
 def original(key):
@@ -121,11 +154,13 @@ def search():
         text = request.form.get("text", "").strip()
         deep = request.form.get("deep") == "1"
         api_key = request.form.get('api_key','') if deep else ''
+        model = request.form.get('model','') if deep else ''
         if deep:
-            if request.headers.get('Origin') not in (None,request.host_url.rstrip('/')) or request.headers.get('Sec-Fetch-Site')=='cross-site':
-                raise ValueError('请从本机页面提交 GPT 分析。')
-            if not language.available(api_key):
-                raise ValueError('请填写 OpenAI API Key，或取消勾选 GPT 深度分析。')
+            handle = check_client(api_key)
+            with cache_lock:
+                expires, allowed = model_lists.get(handle, (0, set()))
+            if time.monotonic()>=expires or model not in allowed:
+                raise ValueError('请重新获取模型列表并选择可用的解析模型。')
         upload = request.files.get("file")
         has_file = bool(upload and upload.filename)
         mode = request.form.get("mode")
@@ -147,7 +182,7 @@ def search():
             raise ValueError("请粘贴文本或提供有可读内容的文件。")
         report(18, "定位文档插图" if mode=="document" else "整理输入文本")
         refs = pictures(upload) if mode=="document" else []
-        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep,api_key)
+        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep,api_key,model)
         report(97, "整理候选图与推荐理由")
         ticket = remember(graph,rows)
         return jsonify(graph=graph, rows=rows, ticket=ticket)

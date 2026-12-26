@@ -110,3 +110,12 @@ dialog img{display:block;max-width:86vw;max-height:78vh;object-fit:contain}
 #download[aria-disabled=true]{opacity:.5;pointer-events:none}
 #apiKey{font:inherit;min-width:min(100%,290px);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
 #apiKey:focus{outline:2px solid #7eb79d}
+#credentials .notice{color:#825322;font-size:13px}
+#model{max-width:100%}
+#modelStatus{display:block;margin-top:6px}
+#credentials input{max-width:100%}
+.origin .moduleEdit{display:grid;grid-template-columns:1fr 1.1fr auto;gap:6px;margin-top:8px;min-width:0}
+.origin .moduleEdit input{grid-column:1/-1;width:100%;min-width:0}
+.origin .moduleEdit select,.origin .moduleEdit button{margin:0;padding:5px;font-size:12px;min-width:0}
+.origin .moduleEdit button{background:var(--wash);color:var(--green)}
+#origins{grid-template-columns:repeat(auto-fit,minmax(min(435px,100%),1fr))}
