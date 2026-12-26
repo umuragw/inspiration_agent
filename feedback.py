@@ -20,7 +20,8 @@ def roles(nodes,graph):
 
 
 def compose(original,graph,parts,profile,data,assets,edit):
-    if not data or not profile or graph['pattern']!='architecture':return
+    if not data or not profile or graph['pattern'] not in ('architecture','framework'):return
+    framework=graph['pattern']=='framework'
     motif=roles(original,graph)
     if not motif:return
     ids,pairs=motif
@@ -107,7 +108,8 @@ def compose(original,graph,parts,profile,data,assets,edit):
     blocks=[]
     for i,(p,start,end,out) in enumerate([(u,174,367,409),(v,466,690,741)]):
         count=len(data['backbones'][i]);stage=p['layers'][:count]
-        txt('Stage '+str(i+1)+'   '+data['stages'][i],(start+end)/2,43,end-start+24,13.5,black,True)
+        stage_label=data['stages'][i] if framework else 'Stage '+str(i+1)+'   '+data['stages'][i]
+        txt(stage_label,(start+end)/2,43,end-start+24,13.5,black,True)
         pitch=(end-start-28)/(count-1)
         for j,c in enumerate(stage):
             x=start+14+pitch*j
@@ -188,5 +190,5 @@ def compose(original,graph,parts,profile,data,assets,edit):
     for a_name,b_name in graph['edges']:
         j=pairs.index((graph['nodes'].index(a_name),graph['nodes'].index(b_name)))
         lines.append(destinations[j]);styles.append(dict(color=orange if j<5 else blue,weight=1.5,dash=j==1))
-    return dict(nodes=nodes,edges=graph['edges'],lines=lines,styles=styles,skips=[],layout='two-pass',pattern='architecture',
+    return dict(nodes=nodes,edges=graph['edges'],lines=lines,styles=styles,skips=[],layout='two-pass',pattern=graph['pattern'],
                 height=448,background=bg,annotations=[],foreground=notes,credits=data.get('credits',[]),template=profile['key'])

@@ -576,6 +576,33 @@ class WebTests(unittest.TestCase):
         plan['foreground']=[dict(kind='image',asset='icon',art='bogus')]
         with self.assertRaises(ValueError):slides.validate_sources(plan,options)
 
+    @patch('ocr.engine')
+    def test_branch_details_survive_incomplete_scene(self,engine):
+        from app import remember
+        import reference
+        engine.return_value.return_value=([],None)
+        key='upload-test'
+        parts=reference.uploaded(self.reference_image()[0],key)
+        facts={'A':dict(steps=['Conv','SiLU'],phase='Encode'),
+               'B':dict(steps=['Pool','Merge'],phase='Refine')}
+        simple=dict(scene=dict(slots=[dict(id=str(i),region=0,rect=[40+i*400,150,180,100]) for i in range(2)]))
+        for pattern in ('framework','pipeline'):
+            graph=dict(pattern=pattern,nodes=['A','B'],edges=[['A','B']],functions={},facts=facts)
+            ticket=remember(graph,[dict(id=key)],uploaded=parts)
+            args=dict(ids=[key],ticket=ticket)
+            with patch('slide_brief.refine',return_value=simple) as design:
+                plan=self.client.post('/generate',json=args).json
+                self.assertEqual([len(p['layers']) for p in design.call_args.args[4]],[2,2])
+                self.assertEqual(plan['pattern'],pattern)
+                self.assertEqual(plan['edges'],graph['edges'])
+                self.assertEqual([len(p['layers']) for p in plan['nodes']],[2,2])
+                if pattern=='pipeline':self.assertEqual(plan['layout'],'execution-stages')
+                edited=self.client.post('/generate',json=dict(args,edits={'0.1':{'display':'Activation'}})).json
+                doc=self.client.get('/pptx/'+ticket+'/'+edited['version'])
+                self.assertEqual(len(Presentation(io.BytesIO(doc.data)).slides),1)
+                with ZipFile(io.BytesIO(doc.data)) as z:
+                    self.assertIn(b'Activation',z.read('ppt/slides/slide1.xml'))
+
     def test_required_reference(self):
         import slide_brief, threading
         graph=dict(nodes=['A'],edges=[],functions={},brief={},pattern='architecture')

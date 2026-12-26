@@ -357,7 +357,7 @@ def register(app,items,credentials=None):
             profile=redraw.primary(parts)
             if profile:
                 redraw.align(picked,parts,profile,state['graph'])
-            if state['graph']['pattern']=='architecture':expand(state['graph'],picked,parts)
+            expand(state['graph'],picked,parts)
             def preview(k):
                 if state['uploaded']:return state['previews'][k]
                 with Image.open(IMAGES/items[k]['file']) as img:return reference.thumbnail(img)
@@ -380,17 +380,23 @@ def register(app,items,credentials=None):
             def edit(nodes):customize(nodes,options,data.get('edits',{}))
             assets=dict(state['samples'])
             if profile:assets.update(next((p.get('icons',{}) for p in parts if p['key']==profile['key']),{}))
-            plan=scene.attempt(picked,graph,parts,design.get('scene'),edit)
+            # A verified multi-panel composition also contains sample images,
+            # cross-panel annotations and feedback paths absent from scene slots.
+            plan=feedback.compose(picked,graph,parts,profile,state['drawing'],assets,edit) if pattern=='framework' else None
+            if not plan:plan=scene.attempt(picked,graph,parts,design.get('scene'),edit)
             notice=''
             if not plan and design.get('scene'):
                 notice='视觉模型的布局未通过边界或布线检查，已按参考图重新排版。'
-            if not plan:plan=feedback.compose(picked,graph,parts,profile,state['drawing'],assets,edit)
+            if not plan and pattern=='architecture':
+                plan=feedback.compose(picked,graph,parts,profile,state['drawing'],assets,edit)
+            if not plan and pattern=='pipeline' and profile:
+                plan=redraw.execution(picked,graph,profile,assets,edit)
             if plan is None:
                 edit(picked)
                 plan=redraw.compose(picked,graph,profile,parts) if profile else place(picked,graph['edges'],graph)
             picked=plan['nodes']
             plan.update(private=bool(state['auth']),notice=notice)
-            if (plan['edges']!=state['graph']['edges'] or len(plan['lines'])!=len(plan['edges'])
+            if (plan['pattern']!=pattern or plan['edges']!=state['graph']['edges'] or len(plan['lines'])!=len(plan['edges'])
                     or [p['name'] for p in plan['nodes']]!=state['graph']['nodes']):
                 raise ValueError('模块或依赖与输入资料不一致。')
             report(94,'核对来源并整理单页预览')

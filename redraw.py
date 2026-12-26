@@ -68,9 +68,12 @@ def block(scene,p,x,y,w,h,vertical=False):
     side=(w if vertical else h)-2
     name=p['display']
     rows=1
-    while rows<3 and units(name)*10>span*rows and side>=(rows+1)*12:rows+=1
+    while rows<3 and units(name)*8.5>span*rows and side>=(rows+1)*12:rows+=1
     for i in range(rows):
         value=name[len(name)*i//rows:len(name)*(i+1)//rows].strip()
+        if rows==2 and ' ' in name:
+            cut=min((j for j,c in enumerate(name) if c==' '),key=lambda j:abs(j-len(name)/2))
+            if len(name)*.3<=cut<=len(name)*.7:value=(name[:cut] if not i else name[cut:]).strip()
         delta=(i-(rows-1)/2)*min(17,side/rows)
         title(scene,value,x+delta*vertical,y+delta*(not vertical),span,min(16,.82*side/rows),
               p['ink'],p.get('focus',False),vertical)
@@ -164,6 +167,75 @@ def details(nodes,depth,profile,panels,bg,top,parts):
             else:
                 title(bg,p['op'] or p['role'],cx,y+ch/2,cw-10,13)
         x+=w+18
+
+
+def execution(original,graph,profile,assets,edit):
+    """One row per dependency level, with horizontal operator chains per branch."""
+    from copy import deepcopy
+    links=graph['edges']
+    if not links or not any(p.get('layers') for p in original):return
+    nodes=deepcopy(original)
+    depth=depth_map(nodes,links)
+    levels=max(depth.values())+1
+    ranks=[[p for p in nodes if depth[p['name']]==i] for i in range(levels)]
+    if not 2<=levels<=6 or max(map(len,ranks))>3:return
+    if any(len(row)*len(p.get('layers',[]))>10 for row in ranks for p in row):return
+    edit(nodes)
+    bg=[];annotations=[]
+    height=min(640,max(390,52+levels*126))
+    pitch=(height-48)/levels
+    title(bg,graph.get('task') or TYPES['pipeline'],480,23,894,19,bold=True)
+    for i,row in enumerate(ranks):
+        cy=46+(i+.5)*pitch
+        asset='input' if i==0 else 'output' if i==levels-1 else None
+        photo=asset in assets and len(row)==1
+        cell=(756 if photo else 932)/len(row)
+        for j,p in enumerate(row):
+            info(p,graph)
+            marks=p['marks'];children=p.get('layers',[])
+            cx=480+(j-(len(row)-1)/2)*cell
+            w=(cell-42)*p['scale'];h=pitch-36
+            if not children:h=min(h,58);w=min(w,285)
+            position(p,cx,cy,w,h)
+            if photo:
+                side=min(86,h);left=asset=='input'
+                x=50 if left else 910
+                bg.append(dict(kind='image',source=asset,asset=asset,art=assets[asset],
+                               x=x-side/2,y=cy-side/2,w=side,h=side))
+                a,b=(x+side/2,p['x']) if left else (p['x']+w,x-side/2)
+                line(bg,a,cy,b,cy,'252525',1.3,True)
+            if not children:
+                block(marks,p,cx,cy,w,h)
+                continue
+            if p.get('native'):marks.append(shape(p,p['x'],p['y'],w,h))
+            else:source_box(marks,p,p['x'],p['y'],w,h)
+            top=p['y']+13
+            title(marks,p['display'],cx,top,w*.45,14,p['ink'],True)
+            for value,sign in ((p['src'],-1),(p['dst'],1)):
+                if value and units(value)*8<w*.25:
+                    title(marks,value,cx+sign*w*.36,top,w*.25,12,p['ink'])
+            span=(w-12)/len(children);mid=cy+11
+            right=None
+            for k,c in enumerate(children):
+                x=p['x']+6+(k+.5)*span
+                width=min(span-10,(span-17)*c['scale'])
+                block(marks,c,x,mid,width,h-34)
+                if right is not None:line(marks,right,mid,x-width/2,mid,p['ink'],1.05,True)
+                right=x+width/2
+    paths=route(nodes,links)
+    separate_ports(nodes,links,depth,paths,True)
+    transfers={tuple(t['pair']):t['label'] for t in graph.get('transfers',[])}
+    for edge,pts in zip(links,paths):
+        value=transfers.get(tuple(edge),'')
+        if not value:continue
+        width=max(22,units(value)*11+5)
+        for (x,y),(u,v) in zip(pts,pts[1:]):
+            if abs(x-u)>width+6 and y==v:
+                title(annotations,value,(x+u)/2,y-8,width,11)
+                break
+    return dict(nodes=nodes,edges=links,lines=paths,pattern='pipeline',layout='execution-stages',
+                background=bg,annotations=annotations,height=height,skips=[],lineInk='252525',weight=1.3,
+                template=profile['key'])
 
 
 def compose(nodes,graph,profile,parts):
