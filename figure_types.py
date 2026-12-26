@@ -128,10 +128,18 @@ def network(nodes,links,depth,bg):
     return layout,paths
 
 
+def links_by_phase(nodes,depth,levels):
+    ranks=[{p.get('phase') for p in nodes if depth[p['name']]==d} for d in range(levels)]
+    return (all(len(g)==1 and all(g) for g in ranks)
+            and len(set.union(*ranks))==levels and max(list(depth.values()).count(d) for d in range(levels))<=5)
+
+
 def sections(nodes,depth):
     """Partition adjacent dependency levels and keep parallel members together."""
     levels=max(depth.values())+1
     ordered=sorted(nodes,key=lambda p:depth[p['name']])
+    if 2<=levels<=4 and links_by_phase(ordered,depth,levels):
+        return [[p for p in ordered if depth[p['name']]==d] for d in range(levels)]
     target=max(math.ceil(len(nodes)/5),min(3,levels if levels>1 else len(nodes)))
     if levels==1 or levels<target:
         return [ordered[i::target] for i in range(target)]
@@ -259,6 +267,34 @@ def pipeline(nodes,links,depth,bg):
     return 'execution-flow',paths
 
 
+def separate_ports(nodes,links,depth,paths,vertical):
+    """Distribute adjacent-rank branches over distinct ports in a clear gutter."""
+    lookup={p['name']:p for p in nodes}
+    major,minor=('cy','cx') if vertical else ('cx','cy')
+    span,side=('h','w') if vertical else ('w','h')
+    def tip(p,other,peers):
+        order=sorted(peers,key=lambda n:lookup[n][minor])
+        idx=order.index(other)
+        return p[minor]+(idx-(len(order)-1)/2)*min(48,p[side]/(len(order)+1))
+    for i,(a,b) in enumerate(links):
+        A,B=lookup[a],lookup[b]
+        if depth[b]!=depth[a]+1 or (len(A['children'])==len(B['parents'])==1):
+            continue
+        first=A[major]+A[span]/2
+        last=B[major]-B[span]/2
+        if last-first<20:
+            continue
+        lo=max(p[major]+p[span]/2 for p in nodes if depth[p['name']]==depth[a])
+        hi=min(p[major]-p[span]/2 for p in nodes if depth[p['name']]==depth[b])
+        if hi-lo<20:
+            continue
+        u=tip(A,b,A['children'])
+        v=tip(B,a,B['parents'])
+        mid=(lo+hi)/2
+        pts=[[first,u],[mid,u],[mid,v],[last,v]] if abs(u-v)>.1 else [[first,u],[last,v]]
+        paths[i]=[xy[::-1] for xy in pts] if vertical else pts
+
+
 def compose(nodes,links,graph):
     pattern=graph['pattern']
     depth=depth_map(nodes,links)
@@ -274,6 +310,11 @@ def compose(nodes,links,graph):
         info(p,graph)
     report(81,'按'+TYPES[pattern]+'组织模块与功能说明')
     layout,paths={'architecture':network,'framework':framework,'pipeline':pipeline}[pattern](nodes,links,depth,bg)
+    if (layout=='layered' or (pattern=='pipeline' and max(depth.values())<6 and
+            max(list(depth.values()).count(i) for i in depth.values())<=4) or
+            (pattern=='framework' and len(sections(nodes,depth))==max(depth.values())+1 and
+             all(len({depth[p['name']] for p in group})==1 for group in sections(nodes,depth)))):
+        separate_ports(nodes,links,depth,paths,pattern=='pipeline')
     report(89,'核对直接依赖与分支连线')
     lookup={p['name']:p for p in nodes}
     transfers={tuple(t['pair']):t['label'] for t in graph.get('transfers',[])}

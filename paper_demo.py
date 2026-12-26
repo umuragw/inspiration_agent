@@ -1,0 +1,62 @@
+"""Optional private PDF fixture and human-reviewed annotations for local tests."""
+import hashlib
+from io import BytesIO
+import json
+from pathlib import Path
+
+from werkzeug.datastructures import FileStorage
+
+CONFIG = Path(__file__).with_name('.env.demo.json')
+
+
+def settings():
+    if not CONFIG.is_file():
+        return None
+    data=json.loads(CONFIG.read_text(encoding='utf-8-sig'))
+    path=Path(data['file'])
+    if path.suffix.lower()!='.pdf' or not path.is_file() or path.stat().st_size>24*1024*1024:
+        raise ValueError('本机测试 PDF 不可用，请检查文件是否移动或过大。')
+    return path,data
+
+
+def title():
+    try:
+        demo=settings()
+        return demo[0].stem if demo else ''
+    except (ValueError,KeyError,OSError,TypeError):
+        return ''
+
+
+def open_demo():
+    demo=settings()
+    if not demo:
+        raise ValueError('未配置本机测试 PDF。')
+    path,review=demo
+    raw=path.read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=review['sha256']:
+        raise ValueError('测试 PDF 版本已更改，请重新核对示例标注。')
+    return FileStorage(stream=BytesIO(raw),filename=path.name),review
+
+
+def apply_review(graph,source,review):
+    compact=''.join(source.split())
+    nodes=[row[0] for row in review['modules']]
+    if (not 1<=len(nodes)<=24 or len(set(nodes))!=len(nodes)
+            or any(''.join(n.split()) not in compact for n in nodes)
+            or ''.join(review['evidence'].split()) not in compact):
+        raise ValueError('示例标注与 PDF 正文不匹配。')
+    pairs=[]
+    transfers=[]
+    for a,b,label in review['edges']:
+        if not (0<=a<len(nodes) and 0<=b<len(nodes) and a!=b):
+            raise ValueError('示例依赖包含未确认的模块。')
+        pair=[nodes[a],nodes[b]]
+        pairs.append(pair)
+        transfers.append(dict(pair=pair,label=label))
+    graph.pop('code',None)
+    graph.update(nodes=nodes,edges=pairs,transfers=transfers,functions={},facts={},
+                 reader='本机 PDF · 使用已核对的示例标注',
+                 **{k:review[k] for k in ('task','innovation','method','evidence','note')})
+    for name,role,phase,src,dst in review['modules']:
+        graph['functions'][name]=role
+        graph['facts'][name]=dict(phase=phase,input=src,output=dst)

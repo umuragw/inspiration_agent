@@ -59,7 +59,7 @@ def pictures(upload):
                             if right-left<125 or top-bottom<60 or abs(bottom-pos[3])>100:continue
                             bm=obj.get_bitmap(render=True)
                             refs.append(vision.features(bm.to_pil().copy()))
-                            bm.close()
+                            del bm  # Let PDFium release the foreign buffer after its last view.
                         w,h=page.get_size()
                         if pos[3]>h*.84 or w*h>2500000:continue
                         left,right=(w*.04,w*.96)
@@ -180,8 +180,12 @@ def extract(source,deep,pattern='architecture',api_key='',model=''):
     return graph,evidence
 
 
-def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model=''):
+def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model='',review=None):
     graph,evidence=extract(source,deep,pattern,api_key,model)
+    if review is not None:
+        from paper_demo import apply_review
+        report(80,'比对 PDF 原文与本机示例标注')
+        apply_review(graph,source,review)
     functions=' '.join(graph['functions'].values())
     focus=' '.join([graph['task'],graph['innovation'],graph['method'],functions])
     phrases=[s for s in [evidence[:500],focus[:530],functions[:400],graph['method']] if s.strip()]
@@ -195,6 +199,8 @@ def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model=''):
     pool=searcher.search(q,graph,venue,pattern,limit=200,floor=0)
     lexical={r['id']:r for r in pool}
     names=terms(q[:2600]) & set(GROUPS)
+    # A shared encoder is weak evidence when the downstream tasks differ.
+    denoise=bool(re.search(r'图像去噪|图像降噪|image (?:guided )?denoising',graph['task']+' '+source[:550],re.I))
     scored=[]
     for row,title,ocr in searcher.docs:
         if (pattern and row['pattern']!=pattern) or (venue and row['venue']!=venue):continue
@@ -204,12 +210,27 @@ def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model=''):
         sim=sem.get(key,0)
         v=visual.get(key,0)
         lex=lexical.get(key,{})
-        if not lex and sim<.49 and v<.84:continue
+        relevance=0
+        if denoise:
+            name=row['title']
+            if re.search(r'image (?:guided )?denoising|图像去噪',name,re.I):
+                relevance=.85
+            elif re.search(r'image restoration|图像恢复|图像复原',name,re.I):
+                relevance=.64
+            elif re.search(r'image (?:super.resolution|deblurring)|low.light image|image enhancement',name,re.I):
+                relevance=.40
+            elif 'infrared' in names and 'infrared' in title and re.search(r'image|imaging|fusion',name,re.I):
+                relevance=.25
+        if not relevance and not lex and sim<.49 and v<.84:continue
         coverage=len(names & (title|ocr))/max(1,len(names))
         score=.38*lex.get('relative',0)+.36*max(0,sim)+.13*coverage
         if topo is not None:score+=.13*topo
         if refs:score+=.27*v
         reasons=lex.get('reasons',[])[:2]
+        if relevance:
+            score+=relevance
+            reasons.insert(0,{.85:'同任务 · 图像去噪',.64:'相关任务 · 图像恢复',
+                              .40:'相关任务 · 图像增强与重建',.25:'同模态 · 红外'}[relevance])
         if sim>.31:reasons.append('语义相似度 %.2f'%sim)
         if meta:
             reasons.append('%s布局，检测到 %s 个区域、%s 条疑似连接'%(meta['layout'],len(meta['boxes']),len(meta['links'])))

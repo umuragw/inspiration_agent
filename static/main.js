@@ -23,7 +23,7 @@ function syncAnalysis(){
   $('apiKey').value='';
   resetModels();
 }
-$('deep').onchange=()=>{syncAnalysis();load();};
+$('deep').onchange=()=>{if(paperDemo)selectMode();syncAnalysis();load();};
 $('apiKey').oninput=resetModels;
 $('fetchModels').onclick=async()=>{
   const current=++modelRequest;
@@ -39,11 +39,13 @@ $('fetchModels').onclick=async()=>{
     if(current===modelRequest)$('modelStatus').textContent=e.message;
   }finally{if(current===modelRequest)$('fetchModels').disabled=false;}
 };
+let paperDemo=false;
 function selectMode(){
+  paperDemo=false;
   const mode=controls.mode.value, textMode=mode==='text', doc=mode==='document';
   $('text').disabled=$('text').hidden=!textMode;
   $('drop').hidden=$('file').disabled=textMode;
-  $('file').value='';
+  $('file').value='';$('file').required=!textMode;
   $('file').accept=doc?'.doc,.docx,.pdf':'.py,.txt,.md,.tex,.yaml,.yml,.json,.cpp,.h,.cu,.js,.ts';
   $('fileHint').textContent=(doc?'Word（DOC、DOCX）或 PDF':'PY、CPP、JS、YAML、JSON、TXT 等')+' · 最大 24 MB';
   $('fileName').textContent=doc?'选择文档或拖放到这里':'选择代码文件或拖放到这里';
@@ -131,6 +133,7 @@ async function load(isSearch=false, requestedPage=0){
   $('submit').disabled=true;
   try{
     const form=new FormData($('query'));
+    if(paperDemo){form.delete('file');form.set('example','1');}
     if(isSearch && $('deep').checked){$('apiKey').value='';resetModels();}
     for(const [k,v] of Object.entries(filters))form.set(k,v);
     const data=isSearch?await tracked('/search',{method:'POST',body:form},$('parseMeter'),'解析资料',serial):
@@ -169,7 +172,7 @@ $('file').onchange=()=>{
     $('cards').replaceChildren();$('heading').textContent='请选择有效文件';$('pages').hidden=true;
     return;
   }
-  $('fileName').textContent=f.name;load();
+  paperDemo=false;$('file').required=true;$('fileName').textContent=f.name;load();
 };
 $('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('dragging');};
 $('drop').ondragleave=()=>$('drop').classList.remove('dragging');
@@ -178,6 +181,15 @@ $('drop').ondrop=e=>{
   if(e.dataTransfer.files.length===1){$('file').files=e.dataTransfer.files;$('file').onchange();}
 };
 $('example').onclick=()=>{
+  const paper=$('example').dataset.paper;
+  if(paper){
+    $('deep').checked=false;syncAnalysis();
+    controls.mode.value='document';selectMode();$('venue').value='';
+    paperDemo=true;$('file').required=false;
+    $('fileName').textContent=paper+'.pdf · 本机示例';
+    $('fileHint').textContent='使用已核对的示例标注 · 点击可换成其他文档';
+    load(true);return;
+  }
   controls.mode.value='text';selectMode();$('venue').value='';
   $('text').value='# Swin Transformer 医学图像分割 U-Net\nclass SwinUNet(nn.Module):\n    def __init__(self):\n        super().__init__()\n        self.encoder = nn.Sequential(PatchPartition(4), LinearEmbedding(96), SwinBlock(96))\n        self.down = PatchMerging(96, 192)\n        self.attention = nn.Sequential(SwinBlock(192), SwinBlock(192))\n        self.up = PatchExpanding(192, 96)\n        self.decoder = nn.Sequential(SwinBlock(192), LinearProjection(192, 2))\n\n    def forward(self, x):\n        skip = self.encoder(x)\n        low = self.down(skip)\n        context = self.attention(low)\n        high = self.up(context)\n        return self.decoder(torch.cat([high, skip], dim=-1))';
   load(true);
@@ -185,6 +197,7 @@ $('example').onclick=()=>{
 function describe(g){
   const host=$('message');
   host.append(elem('strong',g.reader+(g.semantic?' · 中英文语义匹配':'')+(g.illustrations?' · 识别到 '+g.illustrations+' 个插图区域':'')));
+  if(paperDemo)host.append(elem('p',g.note));
   for(const [name,text] of [['任务',g.task],['创新点',g.innovation],['方法',g.method]]){
     if(text)host.append(elem('p',name+'　'+text));
   }

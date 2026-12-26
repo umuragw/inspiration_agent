@@ -312,6 +312,28 @@ class WebTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_sources(plan,options)
 
+    def test_private_example(self):
+        import hashlib
+        from paper_demo import apply_review
+        with TemporaryDirectory() as folder:
+            folder=Path(folder)
+            pdf=folder/'sample.pdf'
+            pdf.write_bytes(sample_pdf().getvalue())
+            cfg=folder/'review.json'
+            demo=dict(file=str(pdf),sha256=hashlib.sha256(pdf.read_bytes()).hexdigest(),
+                      task='Medical',method='Test',innovation='',note='Checked',evidence='Swin-Unet',
+                      modules=[['Swin-Unet','','','','']],edges=[])
+            cfg.write_text(json.dumps(demo))
+            with patch('paper_demo.CONFIG',cfg):
+                args=dict(mode='document',example='1',pattern='architecture')
+                r=self.client.post('/search',data=args)
+                self.assertEqual(r.json['graph']['nodes'],['Swin-Unet'])
+                self.assertNotIn(str(folder),r.text)
+                pdf.write_bytes(b'changed')
+                self.assertEqual(self.client.post('/search',data=args).status_code,400)
+                with self.assertRaises(ValueError):
+                    apply_review({},'unrelated text',demo)
+
     def test_pdf(self):
         with patch('app.searcher', Search(ROWS)):
             res = self.client.post('/search',data={'file':(sample_pdf(),'a.pdf')})

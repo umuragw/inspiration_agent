@@ -38,7 +38,7 @@
 <select id="model" name="model" aria-label="选择解析模型" disabled><option value="">请选择解析模型</option></select>
 </div><small id="modelStatus" role="status"></small>
 </div>
-<div class="actions"><button class="link" id="example" type="button">试用示例</button><button class="link" type="reset">清空</button><span class="grow"></span><button class="primary" id="submit">检索参考图　→</button></div>
+<div class="actions"><button class="link" id="example" type="button" data-paper="{{ demo }}">{{ "试用 "+demo if demo else "试用示例" }}</button><button class="link" type="reset">清空</button><span class="grow"></span><button class="primary" id="submit">检索参考图　→</button></div>
 </form>
 <div id="parseMeter" class="meter" hidden></div>
 <div id="message" role="status"></div>

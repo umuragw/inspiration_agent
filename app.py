@@ -15,6 +15,7 @@ from retrieval import retrieve, pictures
 from slides import register
 from progress import report, tracked
 import language
+import paper_demo
 from library_tools import ROOT, INDEX, IMAGES
 from word_reader import read_word
 
@@ -51,7 +52,7 @@ def too_large(error):
 
 @app.get("/")
 def home():
-    return render_template("index.html", total=len(items),plaintext=language.unencrypted(), venues=sorted({r["venue"] for r in items.values()}))
+    return render_template("index.html", total=len(items),demo=paper_demo.title(),plaintext=language.unencrypted(), venues=sorted({r["venue"] for r in items.values()}))
 
 
 # Short-lived model lists are bound to the service and the requesting key.
@@ -162,6 +163,11 @@ def search():
             if time.monotonic()>=expires or model not in allowed:
                 raise ValueError('请重新获取模型列表并选择可用的解析模型。')
         upload = request.files.get("file")
+        review=None
+        if request.form.get('example')=='1':
+            if deep or upload or request.form.get('mode')!='document':
+                raise ValueError('本机论文示例仅使用本地分析。深度分析请单独上传文档。')
+            upload,review=paper_demo.open_demo()
         has_file = bool(upload and upload.filename)
         mode = request.form.get("mode")
         pattern = request.form.get("pattern", "")
@@ -182,7 +188,7 @@ def search():
             raise ValueError("请粘贴文本或提供有可读内容的文件。")
         report(18, "定位文档插图" if mode=="document" else "整理输入文本")
         refs = pictures(upload) if mode=="document" else []
-        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep,api_key,model)
+        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep,api_key,model,review)
         report(97, "整理候选图与推荐理由")
         ticket = remember(graph,rows)
         return jsonify(graph=graph, rows=rows, ticket=ticket)

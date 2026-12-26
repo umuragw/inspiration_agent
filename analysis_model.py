@@ -6,6 +6,10 @@ from collections import Counter
 from math import log
 
 ALIASES = {
+    "denoising": "denoising|denoise|denoiser|去噪|降噪",
+    "infrared": "infrared|红外",
+    "restoration": "restoration|图像恢复|图像复原",
+    "feedback": "feedback|反馈",
     "unet": "u-net|unet|u型网络|u形网络|unet3d|unet2d|swinunet",
     "resnet": "resnet|resnet18|resnet34|resnet50|resnet101|resnet152",
     "residual": "residual|resblock|残差|shortcut|basicblock|bottleneck",
