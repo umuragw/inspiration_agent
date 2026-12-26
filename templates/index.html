@@ -33,16 +33,15 @@
 <label id="refDrop" class="upload"><input type="file" id="refFile" accept="image/png,image/jpeg,image/webp">
 <img id="refThumb" alt="参考图预览" hidden><strong id="refName">上传参考图（可选）</strong><small>点击、拖入或粘贴 PNG、JPG、WebP。留空则从图库检索。</small></label>
 <button type="button" id="clearRef" hidden>移除</button></div>
-<div class="local"><label><input name="deep" type="checkbox" id="deep" value="1"> 深度分析</label><small>默认在本机静态分析。启用后可选择解析模型。</small></div>
+<div class="local"><label><input name="deep" type="checkbox" id="deep" value="1"> 深度分析</label><small>默认在本机分析。启用后，生成时会自动发送所选参考图的缩略图，请选择支持图片输入的模型。</small></div>
 <div id="credentials" hidden>
-<p class="notice">仅填写已配置的第三方服务专用密钥。成功获取模型后在此浏览器保留密钥 24 小时，可随时清除。深度检索发送资料摘录，首次使用每组参考图时发送绘图方案、识别的标签和样式参数，默认不发送参考图，两步均可能计费。{% if plaintext %}<strong>当前为明文 HTTP，密钥和资料可能被截获。请勿提交敏感内容。</strong>{% endif %}</p>
+<p class="notice">仅填写已配置的第三方服务专用密钥。成功获取模型后在此浏览器保留密钥 24 小时，可随时清除。深度检索发送资料摘录，首次生成时向所选服务发送绘图方案、区域标签、样式参数和所选图库图片或上传截图的缩略图，两步均可能计费。{% if plaintext %}<strong>当前为明文 HTTP，密钥和资料可能被截获。请勿提交敏感内容。</strong>{% endif %}</p>
 <div class="local">
 <input type="password" id="apiKey" name="api_key" aria-label="API Key" placeholder="API Key" autocomplete="off" spellcheck="false" disabled>
 <button id="fetchModels" type="button" disabled>获取模型</button>
 <select id="model" name="model" aria-label="选择解析模型" disabled><option value="">请选择解析模型</option></select>
 <button type="button" class="link" id="forgetKey" hidden>清除密钥</button>
 </div><small id="modelStatus" role="status"></small>
-<div class="local"><label><input type="checkbox" id="visionRef" autocomplete="off"> 允许视觉模型查看参考图</label><small>生成时会将选中的图库图或上传截图缩略图发给所选服务。请使用支持图像输入的模型。{% if plaintext %}当前连接未加密，请勿发送私密图。{% endif %}</small></div>
 </div>
 <div class="actions"><button class="link" id="example" type="button" data-paper="{{ demo }}">{{ "试用 "+demo if demo else "试用示例" }}</button><button class="link" type="reset">清空</button><span class="grow"></span><button class="primary" id="submit">检索参考图　→</button></div>
 </form>

@@ -20,7 +20,6 @@ function resetModels(){
 }
 function syncAnalysis(){
   const enabled=$('deep').checked;
-  if(!enabled)$('visionRef').checked=false;
   $('credentials').hidden=$('apiKey').disabled=!enabled;
   $('model').required=enabled;
   $('apiKey').value='';
@@ -307,7 +306,7 @@ async function generate(edits){
   const ids=[...selection];
   const meter=$('preview').hidden?$('buildMeter'):$('previewMeter');
   try{
-    const plan=await tracked('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,edits,vision:$('deep').checked&&$('visionRef').checked})},meter,'生成'+typeNames[controls.pattern.value],serial);
+    const plan=await tracked('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,edits})},meter,'生成'+typeNames[controls.pattern.value],serial);
     if(serial===queryVersion)draw(plan);
   }catch(e){
     if(serial===queryVersion){

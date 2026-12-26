@@ -367,6 +367,7 @@ class WebTests(unittest.TestCase):
                 self.assertTrue(plan['nodes'][1]['marks'][1]['bold'])
                 self.assertEqual(refine.call_args.args[0]['draft']['prompt'],'PRIVATE_DRAFT')
                 self.assertEqual(refine.call_args.args[0]['regions'][0]['fill'],part['fill'])
+                self.assertTrue(refine.call_args.args[3][0].startswith('data:image/jpeg;base64,'))
                 edited=self.client.post('/generate',json=dict(args,edits={'2':{'source':row['id']+'#7','tone':'cool'}})).json
                 self.assertEqual(edited['edges'],graph['edges'])
                 deck=self.client.get('/pptx/'+ticket+'/'+edited['version'])
@@ -575,7 +576,7 @@ class WebTests(unittest.TestCase):
         plan['foreground']=[dict(kind='image',asset='icon',art='bogus')]
         with self.assertRaises(ValueError):slides.validate_sources(plan,options)
 
-    def test_opt_in_reference(self):
+    def test_required_reference(self):
         import slide_brief, threading
         graph=dict(nodes=['A'],edges=[],functions={},brief={},pattern='architecture')
         state=dict(auth=('h','V'),graph=graph,mutex=threading.Lock(),designs={})
@@ -583,12 +584,38 @@ class WebTests(unittest.TestCase):
         def request_image(key):
             self.assertEqual(key,'k')
             return 'data:image/jpeg;base64,TEST'
-        with patch('language.refine',return_value=dict(prompt='ok',scene={'slots':[]})) as refine:
-            for fn in (None,request_image,request_image,None):
-                slide_brief.refine(state,['k'],[p],lambda:('h','fake'),[],fn)
+        with patch('language.refine',side_effect=[ValueError(),dict(prompt='ok',assignments=[dict(node=0,region=0)])]) as refine:
+            args=(state,['k'],[p],lambda:('h','fake'),[],request_image)
+            with self.assertRaisesRegex(ValueError,'视觉排版失败'):
+                slide_brief.refine(*args)
+            self.assertFalse(state['designs'])
+            slide_brief.refine(*args)
+            slide_brief.refine(*args)
             self.assertEqual(refine.call_count,2)
-            self.assertEqual(len(refine.call_args_list[0].args),3)
-            self.assertEqual(refine.call_args_list[1].args[3],[request_image('k')])
+            for call in refine.call_args_list:
+                self.assertEqual(call.args[3],[request_image('k')])
+
+    @patch.dict('os.environ',{'IA_MODEL_BASE_URL':'https://models.example'})
+    @patch('ocr.engine')
+    def test_upload_cannot_disable_vision(self,engine):
+        engine.return_value.return_value=([],None)
+        self.assertNotIn('visionRef',self.client.get('/').text)
+        with patch('language.list_models',return_value=['V']),patch('language.read',return_value=dict(modules=[],edges=[])),patch('language.ask') as ask:
+            self.client.post('/models',data={'api_key':'fake-session-secret'})
+            r=self.client.post('/search',data=dict(deep='1',model='V',mode='text',pattern='architecture',
+                text='Encoder -> Decoder',reference=self.reference_image())).json
+            args=dict(ticket=r['ticket'],ids=[r['rows'][0]['id']],vision=False)
+            ask.side_effect=ValueError('unsupported')
+            failure=self.client.post('/generate',json=args)
+            self.assertEqual(failure.status_code,400)
+            self.assertIn('视觉排版失败',failure.json['error'])
+            ask.side_effect=None
+            ask.return_value=dict(prompt='ok',assignments=[dict(node=0,region=0)])
+            self.assertEqual(self.client.post('/generate',json=args).status_code,200)
+            for call in ask.call_args_list:
+                content=call.args[0]
+                self.assertEqual([entry['type'] for entry in content],['text','image_url'])
+                self.assertTrue(content[1]['image_url']['url'].startswith('data:image/jpeg;base64,'))
 
     def test_review_by_bytes(self):
         import paper_demo,hashlib

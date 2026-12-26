@@ -130,7 +130,9 @@ def read(text,pattern='architecture',key='',model=''):
     return ask(text,instructions,key,model)
 
 
-def refine(payload,key,model,images=()):
+def refine(payload,key,model,images):
+    if not images or len(images)!=len(payload['figures']) or not all(images):
+        raise ValueError('缺少参考图，无法进行视觉排版。')
     content=json.dumps(payload,ensure_ascii=False)
     instructions=ADAPT
     if images:

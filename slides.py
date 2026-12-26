@@ -361,8 +361,7 @@ def register(app,items,credentials=None):
             def preview(k):
                 if state['uploaded']:return state['previews'][k]
                 with Image.open(IMAGES/items[k]['file']) as img:return reference.thumbnail(img)
-            visual=data.get('vision') is True and state['auth']
-            design=slide_brief.refine(state,keys,parts,credentials,picked,preview if visual else None)
+            design=slide_brief.refine(state,keys,parts,credentials,picked,preview)
             graph=slide_brief.apply_design(state['graph'],picked,parts,design)
             overrides=data.get('overrides',{})
             if not isinstance(overrides,dict) or any(not isinstance(v,str) for v in overrides.values()):
@@ -381,12 +380,12 @@ def register(app,items,credentials=None):
             def edit(nodes):customize(nodes,options,data.get('edits',{}))
             assets=dict(state['samples'])
             if profile:assets.update(next((p.get('icons',{}) for p in parts if p['key']==profile['key']),{}))
-            plan=scene.attempt(picked,graph,parts,design.get('scene'),edit) if visual else None
+            plan=scene.attempt(picked,graph,parts,design.get('scene'),edit)
+            notice=''
+            if not plan and design.get('scene'):
+                notice='视觉模型的布局未通过边界或布线检查，已按参考图重新排版。'
             if not plan:plan=feedback.compose(picked,graph,parts,profile,state['drawing'],assets,edit)
-            if not plan and not visual:plan=scene.attempt(picked,graph,parts,design.get('scene'),edit)
-            notice=design.get('notice','')
             if plan is None:
-                if design.get('scene'):notice='模型布局未通过边界或布线检查，已按参考图重新排版。'
                 edit(picked)
                 plan=redraw.compose(picked,graph,profile,parts) if profile else place(picked,graph['edges'],graph)
             picked=plan['nodes']
