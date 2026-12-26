@@ -1,0 +1,194 @@
+"""Fuse grounded language evidence, code dependencies and figure measurements."""
+import ast
+from contextlib import closing
+from collections import Counter
+from io import BytesIO
+import re
+from zipfile import ZipFile
+import logging
+import numpy as np
+from PIL import Image
+
+import language
+import semantic
+import vision
+from analysis_model import GROUPS, analyze, terms, trace_forward
+
+LOG=logging.getLogger(__name__)
+METHOD=r"architecture|framework|method|pipeline|overview|module|design|提出|架构|流程|模块|模型结构|方法"
+NOVEL=r"we (?:propose|introduce|present|design)|novel|contribution|our approach|创新|本文|我们提出|贡献|首次"
+ROLE={"encoder":"编码输入特征","decoder":"解码特征并恢复输出","attention":"按相关性调整特征权重",
+      "fusion":"合并多个特征分支","convolution":"提取局部特征","pooling":"聚合邻域特征",
+      "upsample":"提高特征分辨率","downsample":"降低特征分辨率","head":"将特征映射到预测结果",
+      "linear":"特征线性投影","pyramid":"聚合多尺度特征","backbone":"提取主干特征"}
+
+
+def pictures(upload):
+    """Select method illustrations, including vector regions above PDF captions."""
+    if not upload or not upload.filename:return []
+    stream=upload.stream
+    stream.seek(0)
+    ext=upload.filename.lower().split('.')[-1]
+    refs=[]
+    try:
+        if ext=='docx':
+            with ZipFile(stream) as z:
+                for part in z.infolist():
+                    if not part.filename.startswith("word/media/") or part.file_size>12_000_000:continue
+                    if not part.filename.lower().endswith(('.jpg','.png','.jpeg')):continue
+                    with Image.open(BytesIO(z.read(part))) as im:
+                        if 50000<im.width*im.height<18000000:
+                            refs.append(vision.features(im))
+                    if len(refs)>=16:break
+        elif ext=='pdf':
+            import pypdfium2 as pdfium
+            with pdfium.PdfDocument(stream) as pdf:
+                for i in range(len(pdf)):
+                    with closing(pdf[i]) as page:
+                        with closing(page.get_textpage()) as tp:
+                            raw=tp.get_text_range()
+                            match=re.search(r'(?:Figure|Fig\.?|图)\s*\d+[.:： ]{0,3}[^\r\n]{0,180}',raw,re.I)
+                            if not match or not re.search(METHOD,raw[match.start():match.end()+120],re.I):continue
+                            pos=tp.get_charbox(match.start())
+                        for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+                            if len(refs)>=10:break
+                            left,bottom,right,top=obj.get_bounds()
+                            if right-left<125 or top-bottom<60 or abs(bottom-pos[3])>100:continue
+                            bm=obj.get_bitmap(render=True)
+                            refs.append(vision.features(bm.to_pil().copy()))
+                            bm.close()
+                        w,h=page.get_size()
+                        if pos[3]>h*.84 or w*h>2500000:continue
+                        left,right=(w*.04,w*.96)
+                        if pos[0]>w*.48:left=w*.49
+                        elif pos[0]<w*.12 and len(match.group())<88:right=w*.51
+                        area=(left,pos[3]+4,w-right,max(h*.055,h-pos[3]-h*.42))
+                        bitmap=page.render(scale=1.7,crop=area)
+                        refs.append(vision.features(bitmap.to_pil()))
+                        bitmap.close()
+                    if len(refs)>=10:break
+    except Exception:
+        LOG.warning('Some illustrations could not be parsed')
+    return sorted((v for v in refs if len(v['boxes'])>=2),key=lambda v:len(v['links'])+len(v['boxes'])/4,reverse=True)[:3]
+
+
+def pick_evidence(source):
+    # Score paragraphs from every section, including late method and appendix details.
+    clean=re.sub(r'[ \t]+',' ',source)
+    chunks=[clean[i:i+810] for i in range(0,len(clean),760)]
+    if len(chunks)<=11:return clean
+    def priority(c):
+        return min(6,len(re.findall(NOVEL,c,re.I)))*2+min(10,len(re.findall(METHOD,c,re.I)))+len(terms(c)&set(GROUPS))
+    scores=[priority(c) for c in chunks]
+    if (semantic.DIR/'model_quantized.onnx').exists():
+        prompts=semantic.embed(['作者的主要创新、贡献和方法与以往技术有哪些区别',
+                                'architecture and functions of proposed modules and their connections',
+                                'the components of the framework and the data flow between stages'])
+        # Every paragraph contributes to the choice of evidence, even beyond page 24.
+        for start in range(0,len(chunks),64):
+            batch=chunks[start:start+64]
+            vec=semantic.embed([piece for c in batch for piece in (c[:405],c[405:])])
+            for i,value in enumerate((vec@prompts.T).reshape(len(batch),-1).max(axis=1)):
+                scores[start+i]+=float(value)*16
+    chosen=sorted(range(1,len(chunks)),key=lambda i:-scores[i])[:9]
+    return '\n'.join(chunks[i] for i in sorted({0,*chosen,len(chunks)-1}))
+
+
+def clean_value(obj,maxlen=200):
+    return re.sub(r'\s+',' ',obj).strip()[:maxlen] if isinstance(obj,str) else ''
+
+
+def code_roles(source):
+    mapped={}
+    try:
+        tree=ast.parse(source)
+    except (ValueError,SyntaxError,RecursionError):return mapped
+    classes={n.name:ast.get_source_segment(source,n) or '' for n in tree.body if isinstance(n,ast.ClassDef)}
+    for a in ast.walk(tree):
+        if not isinstance(a,ast.Assign) or not isinstance(a.value,ast.Call):continue
+        for target in a.targets:
+            if isinstance(target,ast.Attribute) and isinstance(target.value,ast.Name) and target.value.id=='self':
+                op=ast.unparse(a.value.func)
+                keys=terms(op+' '+target.attr+' '+classes.get(op,'')[:1800])
+                roles=[v for k,v in ROLE.items() if k in keys]
+                mapped[target.attr]=' · '.join([op,*roles[:2]])
+    return mapped
+
+
+def extract(source,deep):
+    evidence=pick_evidence(source)
+    graph=analyze(source)
+    mapped=code_roles(source) if 'self.' in source else {}
+    obj={}
+    if deep and language.available():
+        try:
+            obj=language.read(evidence+'\n'+' '.join(graph['nodes']))
+        except Exception as exc:
+            LOG.warning("Local reader unavailable (%s)",type(exc).__name__)
+    functions={}
+    modules=obj.get('modules',[])
+    for m in modules if isinstance(modules,list) else []:
+        if not isinstance(m,dict):continue
+        n=clean_value(m.get('name'),64)
+        if n and n in source and re.search(r'[\w\u4e00-\u9fff]',n):
+            functions[n]=clean_value(m.get('function'),120)
+    if not graph['nodes']:
+        graph['nodes']=list(functions)[:24] or list(mapped)[:24]
+        node_set=set(graph['nodes'])
+        pairs=obj.get('edges',[])
+        for pair in pairs if isinstance(pairs,list) else []:
+            if (isinstance(pair,list) and len(pair)==2 and all(isinstance(n,str) and n in node_set for n in pair)
+                    and pair[0]!=pair[1] and pair not in graph['edges']):
+                graph['edges'].append(pair)
+        graph['note']='模型从资料归纳的依赖，需核对。' if graph['edges'] else '没有可靠的直接连接证据，预览不补画连线。'
+    graph['functions']={}
+    for name in graph['nodes']:
+        keys=terms(name)
+        fallback=next((v for k,v in ROLE.items() if k in keys),'')
+        graph['functions'][name]=' · '.join(dict.fromkeys(filter(None,[mapped.get(name),functions.get(name)]))) or fallback
+    lines=re.split(r'(?<=[。！？])|(?<=\. )|\n',evidence)
+    def evidence_for(pattern):
+        return next((clean_value(s) for s in lines if len(s)>18 and re.search(pattern,s,re.I)),'')
+    graph.update(task=clean_value(obj.get('task'),100),innovation=(clean_value(obj.get('innovation')) or evidence_for(NOVEL)) if re.search(NOVEL,source,re.I) else '',
+                 method=clean_value(obj.get('method')) or evidence_for(METHOD),
+                 evidence=evidence_for(NOVEL) or evidence_for(METHOD),
+                 reader='Qwen3 本地分析' if obj else '静态分析与原文摘录')
+    return graph,evidence
+
+
+def retrieve(searcher,source,pattern,venue,refs,deep):
+    graph,evidence=extract(source,deep)
+    functions=' '.join(graph['functions'].values())
+    focus=' '.join([graph['task'],graph['innovation'],graph['method'],functions])
+    phrases=[s for s in [evidence[:500],focus[:530],functions[:400],graph['method']] if s.strip()]
+    sem=semantic.compare(phrases)
+    visual=vision.similarity(refs)
+    _,_,info=vision.load()
+    graph.update(illustrations=len(refs),semantic=bool(sem))
+    q=' '.join([evidence[:850],focus,evidence])
+    pool=searcher.search(q,graph,venue,pattern,limit=200,floor=0)
+    lexical={r['id']:r for r in pool}
+    names=terms(q[:2600]) & set(GROUPS)
+    scored=[]
+    for row,title,ocr in searcher.docs:
+        if (pattern and row['pattern']!=pattern) or (venue and row['venue']!=venue):continue
+        key=row['id']
+        meta=info.get(key,{})
+        topo=vision.graph_match(graph,meta)
+        sim=sem.get(key,0)
+        v=visual.get(key,0)
+        lex=lexical.get(key,{})
+        if not lex and sim<.49 and v<.84:continue
+        coverage=len(names & (title|ocr))/max(1,len(names))
+        score=.38*lex.get('relative',0)+.36*max(0,sim)+.13*coverage
+        if topo is not None:score+=.13*topo
+        if refs:score+=.27*v
+        reasons=lex.get('reasons',[])[:2]
+        if sim>.31:reasons.append('语义相似度 %.2f'%sim)
+        if meta:
+            reasons.append('%s布局，检测到 %s 个区域、%s 条疑似连接'%(meta['layout'],len(meta['boxes']),len(meta['links'])))
+        if topo is not None:reasons.append('拓扑相似度 %.2f'%topo)
+        if refs:reasons.append('插图版式相似度 %.2f'%v)
+        scored.append((score,dict(row,reasons=reasons)))
+    scored.sort(key=lambda pair:-pair[0])
+    return graph,[r for s,r in scored[:6] if s>=.4*scored[0][0]]

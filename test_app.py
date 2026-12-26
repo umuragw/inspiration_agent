@@ -13,6 +13,10 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from analysis_model import analyze, Search
 from app import app, items
 from library_tools import INDEX, fingerprint, similar
+from pptx import Presentation
+from slides import choose, place, powerpoint
+from retrieval import extract, pick_evidence
+import vision
 
 ROWS = json.loads(INDEX.read_bytes())
 
@@ -35,18 +39,44 @@ def sample_pdf():
 
 
 class ModelTests(unittest.TestCase):
+    def test_reader_requires_original_labels(self):
+        claim={'modules':[{'name':'Encoder'},{'name':'Phantom'}],'edges':[['Encoder','Phantom']]}
+        with patch('language.available',return_value=True), patch('language.read',return_value=claim):
+            g,_=extract('We introduce Encoder for high resolution images.',True)
+        self.assertEqual(g['nodes'],['Encoder'])
+        self.assertEqual(g['edges'],[])
+
+    def test_late_method(self):
+        txt='Table 1. Baseline measurements. '*400 + ' We propose a new attention module with a decoder.'
+        self.assertIn('We propose',pick_evidence(txt))
+
+    def test_missing_source(self):
+        with self.assertRaises(ValueError):
+            choose({'nodes':['Real'],'functions':{}},[])
+
+    def test_ppt(self):
+        parts=[dict(key='id',box=i,bounds=[1,2,30,45],label=n,fill='CCEEFF',
+                    stroke='222222',rounded=False,aspect=2,ink='223344') for i,n in enumerate(['Encoder','Decoder'])]
+        graph={'nodes':['encoder','decoder'],'functions':{},'edges':[['encoder','decoder']]}
+        plan=place(choose(graph,parts),graph['edges'])
+        prs=Presentation(powerpoint(plan,{'id':{'title':'Paper','paper':'https://example.org'}}))
+        self.assertEqual(len(prs.slides),1)
+        self.assertEqual([s.text for s in prs.slides[0].shapes if s.has_text_frame],graph['nodes'])
+        self.assertIn('Paper',prs.slides[0].notes_slide.notes_text_frame.text)
+
+    def test_visual_link(self):
+        im=Image.new('RGB',(490,160),'white')
+        draw=ImageDraw.Draw(im)
+        draw.rectangle((25,40,175,120),outline='black',width=3)
+        draw.rectangle((240,40,390,120),outline='black',width=3)
+        draw.line((175,80,240,80),fill='black',width=2)
+        self.assertTrue(vision.features(im)['links'])
     def test_nested_and_skip(self):
         graph = analyze("def forward(self,x):\n a=self.encoder(x)\n return self.decoder(self.attn(a),a)")
         self.assertEqual(graph['edges'],[['encoder','attn'],['encoder','decoder'],['attn','decoder']])
 
     def test_dynamic_requires_confirmation(self):
         self.assertFalse(analyze("def forward(self,x):\n if x: return self.a(x)")['nodes'])
-
-    def test_path_override(self):
-        self.assertEqual(analyze("def forward(self,x): return self.a(x)", "B -> C\nA → C")['edges'],
-                         [['B','C'],['A','C']])
-        with self.assertRaises(ValueError):
-            analyze("", "A -> B\nbroken")
 
     def test_catalog(self):
         for key in ['file','id','sha256']:
@@ -89,6 +119,7 @@ class WebTests(unittest.TestCase):
             self.assertEqual(res.json['rows'][0]['id'],'p-swinunet-f1')
 
     def test_invalid(self):
+        self.assertEqual(self.client.post('/generate',json={'ticket':'invalid','ids':['a']}).status_code,400)
         for name in ['bad.pdf','bad.exe','bad.py','bad.docx','bad.doc']:
             response = self.client.post('/search',data={'file':(io.BytesIO(b'\xff'),'bad' + Path(name).suffix)})
             self.assertEqual(response.status_code,400)

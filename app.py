@@ -6,7 +6,10 @@ from threading import Lock
 from flask import Flask, abort, jsonify, render_template, request, send_file
 from pypdf import PdfReader
 from PIL import Image
-from analysis_model import analyze, Search, terms
+from analysis_model import Search
+from retrieval import retrieve, pictures
+from slides import register
+import language
 from library_tools import ROOT, INDEX, IMAGES
 from word_reader import read_word
 
@@ -26,6 +29,7 @@ for f in labels.glob("*.json"):
         ocr_text[f.stem] = " ".join(row[4] for row in json.loads(f.read_bytes()))
 searcher = Search(items.values(), ocr_text)
 cache_lock = Lock()
+remember = register(app, items)
 
 
 @app.after_request
@@ -42,7 +46,7 @@ def too_large(error):
 
 @app.get("/")
 def home():
-    return render_template("index.html", total=len(items), venues=sorted({r["venue"] for r in items.values()}))
+    return render_template("index.html", total=len(items),llm=language.available(), venues=sorted({r["venue"] for r in items.values()}))
 
 
 def original(key):
@@ -68,19 +72,6 @@ def thumb(key):
     return send_file(path, max_age=86400)
 
 
-@app.get("/labels/<key>")
-def read_labels(key):
-    global searcher
-    file = original(key)
-    from ocr import cache_labels
-    with cache_lock:
-        rows = cache_labels(file, labels)
-        if key not in ocr_text:
-            ocr_text[key] = " ".join(row[4] for row in rows)
-            searcher = Search(items.values(), ocr_text)
-    return jsonify(rows)
-
-
 @app.get("/browse")
 def browse():
     venue, pattern = request.args.get("venue"), request.args.get("pattern")
@@ -104,12 +95,12 @@ def read_file(upload, mode):
     if ext == ".pdf":
         try:
             pdf = PdfReader(upload.stream)
-            text = "\n".join(p.extract_text() or "" for p in pdf.pages[:24])
+            text = "\n".join(p.extract_text() or "" for p in pdf.pages)
         except Exception as exc:
             raise ValueError("PDF 无法解析，请检查是否加密或损坏。") from exc
         if not text.strip():
-            raise ValueError("没有可提取的 PDF 文本，请粘贴方法部分或模块路径。")
-        return re.split(r"\n\s*(?:references|参考文献)\s*\n", text, flags=re.I)[0][:140000]
+            raise ValueError("没有可提取的 PDF 文本，请粘贴方法部分。")
+        return re.split(r"\n\s*(?:references|参考文献)\s*\n", text, flags=re.I)[0]
     try:
         return upload.read(400000).decode("utf-8-sig")
     except UnicodeError as exc:
@@ -120,7 +111,7 @@ def read_file(upload, mode):
 def search():
     try:
         text = request.form.get("text", "").strip()
-        flow = request.form.get("flow", "").strip()
+        deep = request.form.get("deep") == "1"
         upload = request.files.get("file")
         has_file = bool(upload and upload.filename)
         mode = request.form.get("mode")
@@ -140,30 +131,12 @@ def search():
             raise ValueError("请选择有效的检索方式。")
         if not source:
             raise ValueError("请粘贴文本或提供有可读内容的文件。")
-        graph = analyze(source, flow)
-        rows = searcher.search(source + "\n" + flow, graph, request.form.get("venue"), pattern)
-        return jsonify(graph=graph, rows=rows)
+        refs = pictures(upload) if mode=="document" else []
+        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep)
+        ticket = remember(graph,rows)
+        return jsonify(graph=graph, rows=rows, ticket=ticket)
     except (ValueError, RecursionError) as exc:
         return jsonify(error=str(exc)), 400
-
-
-@app.post("/suggest/<key>")
-def suggest(key):
-    original(key)
-    nodes = (request.get_json() or {}).get("nodes", [])[:60]
-    file = labels/(key+".json")
-    rows = json.loads(file.read_bytes()) if file.exists() else []
-    options = []
-    for node in nodes:
-        for i, row in enumerate(rows):
-            common = terms(node) & terms(row[4])
-            if common:
-                options.append((10*(node.lower()==row[4].lower())+len(common), i, node))
-    matches = {}
-    for _, i, node in sorted(options, reverse=True):
-        if i not in matches and node not in matches.values():
-            matches[i] = node
-    return jsonify(matches)
 
 
 if __name__ == "__main__":

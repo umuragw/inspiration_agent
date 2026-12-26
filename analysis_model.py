@@ -77,7 +77,7 @@ def trace_forward(source):
         return [], [], ""
     method = methods[-1]
     if any(isinstance(n, (ast.If, ast.IfExp, ast.For, ast.While, ast.Try, ast.Match, ast.comprehension)) for n in ast.walk(method)):
-        return [], [], "forward 含分支或循环，请按实际路径填写连接。"
+        return [], [], "forward 含分支或循环，仅分析能确认的模块。"
     nodes, edges, env = [], [], {}
     def visit(expr):
         if isinstance(expr, ast.Name):
@@ -135,21 +135,15 @@ def parse_flow(text):
     return nodes, edges
 
 
-def analyze(source, flow=""):
-    if flow.strip():
-        nodes, edges = parse_flow(flow)
-        if not edges or any(not parse_flow(line)[1] for line in flow.splitlines() if line.strip()):
-            raise ValueError("请用 A → B → C 描述连接，每行一条路径。")
-        note = "使用你确认的连接。"
-    else:
-        nodes, edges, note = trace_forward(source) if "forward" in source else ([], [], "")
-        if not nodes and not note:
-            nodes, edges = parse_flow(source)
-            if edges:
-                note = "已提取箭头路径，请核对。"
-    if len(nodes) > 60:
-        raise ValueError("节点超过 60 个，请在路径栏指定要展示的主干。")
-    return dict(nodes=nodes, edges=edges, note=note or "未识别到明确的连接。可直接改字，重组前请填写路径。")
+def analyze(source):
+    nodes, edges, note = trace_forward(source) if "forward" in source else ([], [], "")
+    if not nodes and not note:
+        nodes, edges = parse_flow(source)
+        if edges:
+            note = "从原文的箭头关系提取。"
+    if len(nodes)>60:
+        nodes,edges,note=[],[],"模型较大，仅分析主要功能。"
+    return dict(nodes=nodes,edges=edges,note=note or "未找到直接连接。")
 
 
 class Search:
@@ -163,7 +157,7 @@ class Search:
             counts.update(title | ocr)
         self.idf = {k: log((len(rows)+1)/(v+1))+1 for k,v in counts.items()}
 
-    def search(self, source, graph, venue="", pattern="", limit=6):
+    def search(self, source, graph, venue="", pattern="", limit=6, floor=.32):
         query = terms(source[:50000])
         main = terms(source[:1600] + " " + " ".join(graph['nodes']))
         node_terms = {n: terms(n) for n in graph["nodes"]}
@@ -193,4 +187,4 @@ class Search:
                     reasons.append(f"{label}匹配 " + "、".join(best))
             ranked.append((score, dict(row, reasons=reasons)))
         ranked.sort(key=lambda p:-p[0])
-        return [r for score, r in ranked[:limit] if score >= .32 * ranked[0][0]]
+        return [dict(r,relative=score/ranked[0][0]) for score, r in ranked[:limit] if score >= floor * ranked[0][0]]

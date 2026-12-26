@@ -29,31 +29,24 @@
 <strong id="fileName"></strong><small id="fileHint"></small></label>
 <textarea id="text" name="text" hidden disabled required placeholder="粘贴代码、论文方法段落或模型关键词…&#10;例如：Swin Transformer 医学图像分割，编码器和解码器之间有跳跃连接" aria-label="粘贴文本"></textarea>
 </div>
-<details id="routes"><summary>模块连接路径（可选）</summary>
-<textarea id="flow" name="flow" rows="3" aria-label="模块路径" placeholder="Encoder → Attention → Decoder&#10;Encoder → Decoder"></textarea><small>每行一条路径，同名节点会合并。这里的连接优先于自动解析。</small></details>
+<div class="local"><label><input name="deep" type="checkbox" id="deep" value="1" {% if llm %}checked{% else %}disabled{% endif %}> 本地深度分析</label><small>{% if llm %}归纳论文方法、创新点与模块作用，长文需要更长时间{% else %}未安装语言模型，使用静态分析{% endif %}</small></div>
 <div class="actions"><button class="link" id="example" type="button">试用示例</button><button class="link" type="reset">清空</button><span class="grow"></span><button class="primary" id="submit">检索参考图　→</button></div>
 </form>
 <div id="message" role="status"></div>
 <div class="bar"><h2 id="heading">浏览素材</h2><span class="grow"></span>
 <select id="venue" aria-label="会议"><option value="">全部会议</option>{% for v in venues %}<option value="{{v}}">{{v|upper}}</option>{% endfor %}</select>
 </div>
+<div id="pick" hidden><button id="all">全选</button><strong id="picked"></strong><span class="grow"></span><button class="primary" disabled id="generate">生成单页 PPT　→</button></div>
+<div id="progress" role="status"></div>
 <div id="cards"></div>
 <div id="pages"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
 </section>
-<section id="editor" hidden>
-<div class="bar"><button id="back">← 返回</button><h2 id="paperTitle"></h2><span class="grow"></span><button id="undo">撤销</button></div>
-<div class="studio">
-<div class="stage">
-<div class="tools"><button id="editMode" class="active">原图改字</button><button id="cropMode">框选模块</button><button id="compose">按路径重组</button><span class="grow"></span><label><input type="checkbox" id="boxes" checked> 标出文字</label></div>
-<div class="canvasBox"><canvas id="canvas"></canvas></div>
-<p id="hint" role="status"></p>
-</div>
-<aside><h3>模块路径</h3><div id="wires"></div><p id="notice"></p><div id="mapping"></div>
-<label><input type="checkbox" id="autoLabel" checked> 框内仅有一处文字时替换为模块名</label>
-<h3>文字替换</h3><div class="tools"><button id="suggest">匹配模块名</button><button id="resetText">还原文字</button></div>
-<div id="fields"></div></aside>
-</div>
-<p>改动仅在当前预览中生效，素材库原图保持不变。<a id="cite" target="_blank" rel="noopener noreferrer">查看原论文 ↗</a></p>
+<dialog id="zoom"><button id="close">关闭</button><img id="big" alt="原图"></dialog>
+<section id="preview" hidden>
+<div class="bar"><button id="back">← 返回候选</button><h2>单页预览</h2><span class="grow"></span><a class="download" id="download">导出可编辑 PPTX</a></div>
+<div id="sheet"></div>
+<div class="bar"><h2>模块来源</h2><small>点击缩略图查看原图。请核对模块功能和连线。</small></div>
+<div id="origins"></div><p id="unused"></p>
 </section>
 <footer>Inspiration Agent　 /　 资料仅在本机解析　 ·　 参考图版权归原作者及出版方所有</footer>
 </main>
