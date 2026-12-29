@@ -9,7 +9,7 @@
 <header><div class="wrap nav"><div class="brand"><svg width="33" height="33" viewBox="0 0 34 34" fill="none" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#18584b"/><path d="M8 17h9V9h8M17 17v8h8" stroke="#b8f6cc" stroke-width="2"/><g fill="white"><rect x="5" y="14" width="7" height="7" rx="2"/><rect x="22" y="6" width="7" height="7" rx="2"/><rect x="22" y="21" width="7" height="7" rx="2"/></g></svg>Inspiration Agent</div><div class="online">本地素材库　{{ "{:,}".format(total) }} 张</div></div></header>
 <main class="wrap">
 <section id="searchView">
-<div class="intro"><h1>按参考图生成论文插图</h1><p>提供模型资料，再从图库选图或上传自己的参考图。可预览并导出一页可编辑 PPTX。</p></div>
+<div class="intro"><h1>按参考图生成论文插图</h1><p>资料决定模块和连线。选一张检索结果或上传一张参考图作为样式来源，预览并导出一页可编辑 PPTX。</p></div>
 <form id="query">
 <div class="choices">
 <fieldset><legend>图类型</legend><div class="segments">
@@ -29,6 +29,7 @@
 <strong id="fileName"></strong><small id="fileHint"></small></label>
 <textarea id="text" name="text" hidden disabled required placeholder="粘贴代码、论文方法段落或模型关键词…&#10;例如：Swin Transformer 医学图像分割，编码器和解码器之间有跳跃连接" aria-label="粘贴文本"></textarea>
 </div>
+<div class="local"><label>重绘图号（可选） <input id="figure" name="figure" size="10" maxlength="24" placeholder="如 2 或 3(b)"></label><small>留空按方法或代码绘制。指定图号时依据正文说明重绘，不读取原图作为参考。</small></div>
 <div class="refBox">
 <label id="refDrop" class="upload"><input type="file" id="refFile" accept="image/png,image/jpeg,image/webp">
 <img id="refThumb" alt="参考图预览" hidden><strong id="refName">上传参考图（可选）</strong><small>点击、拖入或粘贴 PNG、JPG、WebP。留空则从图库检索。</small></label>
@@ -50,7 +51,7 @@
 <div class="bar"><h2 id="heading">浏览素材</h2><span class="grow"></span>
 <select id="venue" aria-label="素材来源"><option value="">全部来源</option>{% for v in venues %}<option value="{{v}}">{{v|upper}}</option>{% endfor %}</select>
 </div>
-<div id="pick" hidden><label id="switchRef">改用自己的参考图<input type="file" id="refAfter" accept="image/png,image/jpeg,image/webp" hidden></label><button id="all">全选</button><strong id="picked"></strong><span class="grow"></span><button class="primary" disabled id="generate">生成单页 PPT　→</button><div id="buildMeter" class="meter" hidden></div></div>
+<div id="pick" hidden><label id="switchRef">改用自己的参考图<input type="file" id="refAfter" accept="image/png,image/jpeg,image/webp" hidden></label><strong id="picked"></strong><span class="grow"></span><button class="primary" disabled id="generate">生成单页 PPT　→</button><div id="buildMeter" class="meter" hidden></div></div>
 <div id="progress" role="status"></div>
 <div id="cards"></div>
 <div id="pages"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
@@ -61,7 +62,7 @@
 <div id="previewMeter" class="meter" hidden></div>
 <div class="comparison" id="comparison">
   <section class="referencePane">
-    <div class="compareBar"><strong>所选参考图</strong><select id="compareSelect" aria-label="切换参考图"></select><button id="zoomRef" class="link">放大</button></div>
+    <div class="compareBar"><strong>所选参考图</strong><button id="zoomRef" class="link">放大</button></div>
     <img id="compareImage" alt="所选参考图">
     <div id="compareCaption"></div>
   </section>
@@ -70,7 +71,7 @@
   </section>
 </div>
 <p id="unused" role="status"></p>
-<div class="bar"><h2>模块来源</h2><small>单张候选图可反复取用。同一来源可以变色、调整宽度或更换，连线由资料决定。点击缩略图核对原图。</small></div>
+<div class="bar"><h2>模块来源</h2><small>选中的参考图可反复取用。同一来源可以变色、调整宽度或更换，连线由资料决定。点击缩略图核对原图。</small></div>
 <div id="origins"></div>
 </section>
 <footer>Inspiration Agent　 /　 素材检索与排版在本机完成　 ·　 参考图版权归原作者及出版方所有</footer>

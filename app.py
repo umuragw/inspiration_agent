@@ -11,7 +11,7 @@ from flask import Flask, abort, jsonify, render_template, request, send_file
 from pypdf import PdfReader
 from PIL import Image
 from analysis_model import Search
-from retrieval import retrieve, pictures, extract
+from retrieval import retrieve, extract, body_text, target_number
 import reference
 from slides import register
 from progress import report, tracked
@@ -170,7 +170,7 @@ def read_file(upload, mode):
             pages = []
             total = len(pdf.pages)
             for i, page in enumerate(pdf.pages, 1):
-                pages.append(page.extract_text() or "")
+                pages.append(body_text(page.extract_text() or "", pdf=True))
                 report(5 + 12*i/total, f"提取 PDF 正文 · {i}/{total} 页")
             text = "\n".join(pages)
         except Exception as exc:
@@ -190,6 +190,9 @@ def search():
     report(5, "读取资料")
     try:
         text = request.form.get("text", "").strip()
+        if len(request.files.getlist('reference'))>1:
+            raise ValueError('每次只能上传一张参考图。')
+        figure=target_number(request.form.get('figure',''))
         deep = request.form.get("deep") == "1"
         api_key = request.form.get('api_key','') if deep else ''
         model = request.form.get('model','') if deep else ''
@@ -233,10 +236,9 @@ def search():
             raise ValueError("请选择有效的检索方式。")
         if not source:
             raise ValueError("请粘贴文本或提供有可读内容的文件。")
-        if mode=='document' and not review and upload.filename.lower().endswith('.pdf'):
-            review=paper_demo.match_upload(upload)
-        samples=paper_demo.sample_crops(upload,review) if review else {}
-        drawing=review.get('drawing') if review else None
+        if mode!='code' and 'def forward(' not in source:
+            source=body_text(source)
+            if not source.strip():raise ValueError('缺少正文依据，请提供方法描述或代码。')
         picture=request.files.get('reference')
         if picture:
             check_origin()
@@ -244,19 +246,18 @@ def search():
             report(20,'读取参考图，测量轮廓、色彩和分区')
             previews={}
             parts=reference.uploaded(picture.stream,key,previews if deep else None)
-            graph,_=extract(source,deep,pattern,api_key,model)
+            graph,_=extract(source,deep,pattern,api_key,model,figure)
             if review is not None:
                 paper_demo.apply_review(graph,source,review)
             if not graph['nodes']:
                 raise ValueError('未识别到模块，请启用深度分析，或粘贴如 Encoder → Attention → Decoder 的依赖。')
             row=dict(id=key,title='上传的参考图',paper='',pattern=graph['pattern'])
-            ticket=remember(graph,[row],(check_client(api_key),model) if deep else None,parts,drawing,samples,previews)
+            ticket=remember(graph,[row],(check_client(api_key),model) if deep else None,parts,previews)
             return jsonify(graph={'pattern':graph['pattern']},rows=[row],ticket=ticket,direct=True)
-        report(18, "定位文档插图" if mode=="document" else "整理输入文本")
-        refs = pictures(upload) if mode=="document" else []
-        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),refs,deep,api_key,model,review)
+        report(18, "整理正文和代码依据")
+        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),deep,api_key,model,review,figure)
         report(97, "整理候选图与推荐理由")
-        ticket = remember(graph,rows,(check_client(api_key),model) if deep else None,drawing=drawing,samples=samples)
+        ticket = remember(graph,rows,(check_client(api_key),model) if deep else None)
         public={'pattern':graph['pattern'],'reader':graph['reader']} if deep else graph
         return jsonify(graph=public, rows=rows, ticket=ticket)
     except (ValueError, RecursionError) as exc:

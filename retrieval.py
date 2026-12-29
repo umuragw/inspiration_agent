@@ -1,13 +1,6 @@
 """Fuse grounded language evidence, code dependencies and figure measurements."""
 import ast
-from contextlib import closing
-from collections import Counter
-from io import BytesIO
 import re
-from zipfile import ZipFile
-import logging
-import numpy as np
-from PIL import Image
 
 from progress import report
 from diagram import code_details
@@ -16,7 +9,6 @@ import semantic
 import vision
 from analysis_model import GROUPS, analyze, terms, trace_forward
 
-LOG=logging.getLogger(__name__)
 METHOD=r"architecture|framework|method|pipeline|overview|module|design|提出|架构|流程|模块|模型结构|方法"
 NOVEL=r"we (?:propose|introduce|present|design)|novel|contribution|our approach|创新|本文|我们提出|贡献|首次"
 ROLE={"encoder":"编码输入特征","decoder":"解码特征并恢复输出","attention":"按相关性调整特征权重",
@@ -25,54 +17,63 @@ ROLE={"encoder":"编码输入特征","decoder":"解码特征并恢复输出","at
       "linear":"特征线性投影","pyramid":"聚合多尺度特征","backbone":"提取主干特征"}
 
 
-def pictures(upload):
-    """Select method illustrations, including vector regions above PDF captions."""
-    if not upload or not upload.filename:return []
-    stream=upload.stream
-    stream.seek(0)
-    ext=upload.filename.lower().split('.')[-1]
-    refs=[]
-    try:
-        if ext=='docx':
-            with ZipFile(stream) as z:
-                for part in z.infolist():
-                    if not part.filename.startswith("word/media/") or part.file_size>12_000_000:continue
-                    if not part.filename.lower().endswith(('.jpg','.png','.jpeg')):continue
-                    with Image.open(BytesIO(z.read(part))) as im:
-                        if 50000<im.width*im.height<18000000:
-                            refs.append(vision.features(im))
-                    if len(refs)>=16:break
-        elif ext=='pdf':
-            import pypdfium2 as pdfium
-            with pdfium.PdfDocument(stream) as pdf:
-                for i in range(len(pdf)):
-                    report(18 + 9*i/len(pdf), f"扫描插图 · {i+1}/{len(pdf)} 页")
-                    with closing(pdf[i]) as page:
-                        with closing(page.get_textpage()) as tp:
-                            raw=tp.get_text_range()
-                            match=re.search(r'(?:Figure|Fig\.?|图)\s*\d+[.:： ]{0,3}[^\r\n]{0,180}',raw,re.I)
-                            if not match or not re.search(METHOD,raw[match.start():match.end()+120],re.I):continue
-                            pos=tp.get_charbox(match.start())
-                        for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
-                            if len(refs)>=10:break
-                            left,bottom,right,top=obj.get_bounds()
-                            if right-left<125 or top-bottom<60 or abs(bottom-pos[3])>100:continue
-                            bm=obj.get_bitmap(render=True)
-                            refs.append(vision.features(bm.to_pil().copy()))
-                            del bm  # Let PDFium release the foreign buffer after its last view.
-                        w,h=page.get_size()
-                        if pos[3]>h*.84 or w*h>2500000:continue
-                        left,right=(w*.04,w*.96)
-                        if pos[0]>w*.48:left=w*.49
-                        elif pos[0]<w*.12 and len(match.group())<88:right=w*.51
-                        area=(left,pos[3]+4,w-right,max(h*.055,h-pos[3]-h*.42))
-                        bitmap=page.render(scale=1.7,crop=area)
-                        refs.append(vision.features(bitmap.to_pil()))
-                        bitmap.close()
-                    if len(refs)>=10:break
-    except Exception:
-        LOG.warning('Some illustrations could not be parsed')
-    return sorted((v for v in refs if len(v['boxes'])>=2),key=lambda v:len(v['links'])+len(v['boxes'])/4,reverse=True)[:3]
+FIG = r'(?:图|fig(?:ure)?\.?)\s*'
+NUMBER = r'([0-9]{1,4}(?:[.\-][0-9]{1,3})?)(?:\s*\(?([a-z])\)?)?'
+CAPTION = re.compile(r'^\s*'+FIG+r'\d+(?:[.-]\d+)?(?:\s*\([a-z]\))?(?!\d)(?!\s*(?:所示|显示|给出|展示|描述|说明|中|为|shows?\b|depicts?\b|illustrates?\b))',re.I)
+
+
+def target_number(value):
+    import unicodedata
+    value=unicodedata.normalize('NFKC',value).strip()
+    if not value:return ''
+    match=re.fullmatch('(?:'+FIG+')?'+NUMBER,value,re.I)
+    if not match:raise ValueError('请填写图号，如 2 或 3(b)，也可留空。')
+    n,letter=match.groups()
+    return n+('('+letter.lower()+')' if letter else '')
+
+
+def body_text(text,pdf=False):
+    """Keep prose, excluding caption paragraphs and nearby short PDF diagram labels."""
+    out=[]
+    for line in text.splitlines():
+        if CAPTION.match(line):
+            if pdf:
+                # Vector figures often serialize as many short tokens preceding a caption.
+                while out and len(out[-1].strip())<36 and not re.search(r'[。.!?！？]|'+FIG+r'\d',out[-1],re.I):
+                    out.pop()
+            continue
+        out.append(line)
+    return '\n'.join(out)
+
+
+def scope(source,figure):
+    if not figure:return source
+    needle=re.escape(figure).replace(r'\(',r'\s*\(?').replace(r'\)',r'\)?')
+    hits=list(re.finditer(FIG+needle+r'(?!\d|[.-]\d)',source,re.I))
+    if not hits:
+        raise ValueError('正文中找不到所填图号。请粘贴相关方法段或清空图号后重新检索。')
+    # Keep the closest discussion and stop at neighbouring figure references.
+    references=list(re.finditer(FIG+r'\d+',source,re.I))
+    excerpts=[]
+    for m in hits[:8]:
+        start=max([0,m.start()-480]+[p.end() for p in references if p.start()<m.start()])
+        end=min([len(source),m.end()+640]+[p.start() for p in references if p.start()>m.start()])
+        before=source.rfind('\n',start,m.start())
+        if start and before>=start:start=before+1
+        excerpts.append(source[start:end])
+    return '\n'.join(excerpts)
+
+
+def prose_flow(source):
+    # Only explicit adjacent transfers qualify. Never connect a list of nouns.
+    token=r'(?:[A-Za-z][\w.-]{0,38}|[\u4e00-\u9fff]{1,10}(?:器|层|模块|网络))'
+    transfer=r'(?:\s{0,8}(?:的输出(?:特征)?(?:被)?(?:送入|输入到|传入)|连接到)|\s+(?:feeds into|connects to|passes to)\s+)\s*'
+    edges=[]
+    for pair in re.findall(r'(?<![A-Za-z0-9_\u4e00-\u9fff])(' + token + ')' + transfer + '(' + token + ')',source,re.I):
+        pair=tuple(n.rstrip('.') for n in pair)
+        if pair[0]!=pair[1] and list(pair) not in edges:edges.append(list(pair))
+        if len(edges)>40:return [],[]
+    return list(dict.fromkeys(name for pair in edges for name in pair)),edges
 
 
 def pick_evidence(source,limit=11):
@@ -135,11 +136,16 @@ def source_checker(source):
     return present
 
 
-def extract(source,deep,pattern='architecture',api_key='',model=''):
+def extract(source,deep,pattern='architecture',api_key='',model='',figure=''):
     report(28, "筛选全文证据")
-    evidence=pick_evidence(source,28 if deep else 11)
+    target=scope(source,figure)
+    evidence=pick_evidence(source,20 if figure else 28 if deep else 11)
+    if figure:evidence='目标图号 '+figure+'，仅绘制以下正文对应的部分。\n'+target+'\n补充上下文\n'+evidence
     report(39, "识别模块与数据依赖")
-    graph=analyze(source)
+    graph=analyze(target)
+    if not deep and not graph['nodes'] and 'forward' not in source and len(target)<400000:
+        nodes,edges=prose_flow(target)
+        if edges:graph.update(nodes=nodes,edges=edges,note='依据正文明确的输入输出关系提取，请核对。')
     if graph['nodes'] and 'forward' in source:
         graph['code']=code_details(source,graph['nodes'])
     mapped=code_roles(source) if 'self.' in source else {}
@@ -148,7 +154,7 @@ def extract(source,deep,pattern='architecture',api_key='',model=''):
         report(43, "整理深度分析材料")
         material=evidence+'\n已识别的模块名：'+'、'.join(graph['nodes'])
         obj=language.read(material,pattern,api_key,model)
-    graph.update(pattern=pattern or 'architecture', facts={}, transfers=[])
+    graph.update(figure=figure,pattern=pattern or 'architecture', facts={}, transfers=[])
     report(79, "核对模块名称与功能")
     functions={}
     present=source_checker(source) if deep else None
@@ -178,7 +184,7 @@ def extract(source,deep,pattern='architecture',api_key='',model=''):
                 facts['evidence']=proof
             graph['facts'][n]=facts
     # A short arrow in a long paper may be a figure legend, not its architecture.
-    if (deep and len(source)>1500 and 'code' not in graph and len(functions)>len(graph['nodes'])
+    if (deep and (figure or len(source)>1500) and 'code' not in graph and (figure or len(functions)>len(graph['nodes']))
             and any(e.get('source') in functions and e.get('target') in functions
                     and e.get('source')!=e.get('target') for e in obj.get('edges',[]) if isinstance(e,dict)
                     and isinstance(e.get('source'),str) and isinstance(e.get('target'),str))):
@@ -238,8 +244,8 @@ def extract(source,deep,pattern='architecture',api_key='',model=''):
     return graph,evidence
 
 
-def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model='',review=None):
-    graph,evidence=extract(source,deep,pattern,api_key,model)
+def retrieve(searcher,source,pattern,venue,deep,api_key='',model='',review=None,figure=''):
+    graph,evidence=extract(source,deep,pattern,api_key,model,figure)
     if review is not None:
         from paper_demo import apply_review
         report(80,'比对 PDF 原文与本机示例标注')
@@ -249,9 +255,8 @@ def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model='',review=
     phrases=[s for s in [evidence[:500],focus[:530],functions[:400],graph['method']] if s.strip()]
     report(82, "匹配论文语义与视觉布局")
     sem=semantic.compare(phrases)
-    visual=vision.similarity(refs)
     _,_,info=vision.load()
-    graph.update(illustrations=len(refs),semantic=bool(sem))
+    graph.update(semantic=bool(sem))
     q=' '.join([evidence[:850],focus,evidence])
     report(89, "比较网络拓扑与图中文字")
     pool=searcher.search(q,graph,venue,pattern,limit=200,floor=0)
@@ -259,14 +264,16 @@ def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model='',review=
     names=terms(q[:2600]) & set(GROUPS)
     # A shared encoder is weak evidence when the downstream tasks differ.
     denoise=bool(re.search(r'图像去噪|图像降噪|image (?:guided )?denoising',graph['task']+' '+source[:550],re.I))
+    # Exclude an identifiable source paper even if it also exists in the gallery.
+    identifiers=set(re.findall(r'arxiv\s*[:/]\s*(\d{4}\.\d{4,5})',source[:4000],re.I))
     scored=[]
     for row,title,ocr in searcher.docs:
         if (pattern and row['pattern']!=pattern) or (venue and row['venue']!=venue):continue
+        if any(code in row.get('paper','') for code in identifiers):continue
         key=row['id']
         meta=info.get(key,{})
         topo=vision.graph_match(graph,meta)
         sim=sem.get(key,0)
-        v=visual.get(key,0)
         lex=lexical.get(key,{})
         relevance=0
         if denoise:
@@ -279,11 +286,10 @@ def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model='',review=
                 relevance=.40
             elif 'infrared' in names and 'infrared' in title and re.search(r'image|imaging|fusion',name,re.I):
                 relevance=.25
-        if not relevance and not lex and sim<.49 and v<.84:continue
+        if not relevance and not lex and sim<.49:continue
         coverage=len(names & (title|ocr))/max(1,len(names))
         score=.38*lex.get('relative',0)+.36*max(0,sim)+.13*coverage
         if topo is not None:score+=.13*topo
-        if refs:score+=.27*v
         reasons=[r for r in lex.get('reasons',[]) if not deep or not r.startswith('对应输入模块')][:2]
         if relevance:
             score+=relevance
@@ -293,7 +299,6 @@ def retrieve(searcher,source,pattern,venue,refs,deep,api_key='',model='',review=
         if meta:
             reasons.append('%s布局，检测到 %s 个区域、%s 条疑似连接'%(meta['layout'],len(meta['boxes']),len(meta['links'])))
         if topo is not None:reasons.append('拓扑相似度 %.2f'%topo)
-        if refs:reasons.append('插图版式相似度 %.2f'%v)
         scored.append((score,dict(row,reasons=reasons)))
     scored.sort(key=lambda pair:-pair[0])
     ranked=[r for s,r in scored if s>=.4*scored[0][0]]

@@ -5,7 +5,7 @@ from zipfile import ZipFile
 import olefile
 from defusedxml import ElementTree
 
-LIMIT = 140_000
+LIMIT = 6_000_000
 
 
 def docx_text(stream):
@@ -15,9 +15,16 @@ def docx_text(stream):
             raise ValueError("Word document body too large")
         with archive.open(part) as xml:
             parts = []
-            for _, element in ElementTree.iterparse(xml, events=("end",)):
+            hidden = 0
+            for event, element in ElementTree.iterparse(xml, events=("start", "end")):
                 tag = element.tag.rsplit("}", 1)[-1]
-                if tag == "t":
+                graphic = tag in {"drawing", "pict", "object", "txbxContent", "AlternateContent"}
+                if event == "start":
+                    hidden += graphic
+                    continue
+                if hidden:
+                    hidden -= graphic
+                elif tag == "t":
                     parts.append(element.text or "")
                 elif tag in {"br", "p", "tab", "cr"}:
                     parts.append("\n" if tag != "tab" else "\t")

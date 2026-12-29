@@ -30,7 +30,7 @@ def description(graph,parts,picked,refs):
            for i,n in enumerate(graph['nodes'])]
     for node,p in zip(nodes,picked):
         node['layers']=[q['name'] for q in p.get('layers',[])]
-    return dict(pattern=graph['pattern'],draft=graph['brief'],task=graph.get('task',''),
+    return dict(pattern=graph['pattern'],target=graph.get('figure',''),draft=graph['brief'],task=graph.get('task',''),
                 method=graph.get('method',''),innovation=graph.get('innovation',''),
                 nodes=nodes,edges=graph['edges'],labels=graph.get('transfers',[]),
                 figures=images,regions=regions)
@@ -58,10 +58,12 @@ def recovered_steps(graph,answer):
 
 
 def refine(state,keys,parts,credentials,picked,preview):
+    if len(keys)!=1 or any(p['key']!=keys[0] for p in parts):
+        raise ValueError('每次只能使用一张参考图。')
     graph=state['graph']
     if not state.get('auth'):
         return {}
-    selection=tuple(dict.fromkeys(keys))
+    selection=tuple(keys)
     with state['mutex']:
         if selection in state['designs']:
             return state['designs'][selection]

@@ -99,14 +99,14 @@ def draw(nodes,graph,parts,spec,edit):
             for k,l,t,r,bot in boxes:
                 if '.' in k:continue
                 check(max(x,u)<=l+2 or min(x,u)>=r-2 or max(y,v)<=t+2 or min(y,v)>=bot-2)
-    if graph.get('task') and min(t for _,_,t,_,_ in boxes)>42:
-        title(bg,graph['task'],480,22,890,18,bold=True)
     for entry in spec.get('labels',[])[:40]:
         p=at(nodes,entry['node']);name=p['name'];fact=graph.get('facts',{}).get(name,{})
         label=entry['field'];check(label in ('phase','input','output','op','role'))
         value=(graph['functions'].get(name,'') if label=='role' else
                graph.get('code',{}).get('modules',{}).get(name,{}).get('op','') if label=='op' else fact.get(label,''))
         x,y,w,h=rectangle(entry['rect'],height)
+        if any(x<r and x+w>l and y<b and y+h>t for _,l,t,r,b in boxes):continue
+        if any(abs(x+w/2-m['x'])<(w+m['w'])/2 and abs(y+h/2-m['y'])<(h+m['font'])/2 for m in annotations):continue
         if value and units(value)*8<=w:title(annotations,value,x+w/2,y+h/2,w,min(14,h*.8),bold=label=='phase')
     for i,p in enumerate(nodes):
         for c,d in zip(p.get('layers',[]),p.get('layers',[])[1:]):

@@ -69,14 +69,17 @@ def contours(rgb):
                 found.append((l,y,r,b,2,.99 if x-l>6 else 1))
     borders=found
     found=[]
-    for base_mode,mask in enumerate((dark,(rgb.min(2)<244).astype('uint8'),lines)):
+    # A pastel region on a grey canvas often has no dark outline at all.
+    chroma=((np.ptp(rgb,axis=2)>16)&(rgb.min(2)>165)).astype('uint8')
+    chroma=cv2.morphologyEx(chroma,cv2.MORPH_OPEN,np.ones((5,5),'uint8'))
+    for base_mode,mask in enumerate((dark,(rgb.min(2)<244).astype('uint8'),lines,chroma)):
         for c in cv2.findContours(mask,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)[0]:
             x,y,w,h=cv2.boundingRect(c)
             area=w*h
             if (min(w,h)<max(11,max(H,W)*.009) or not .10<w/h<11 or
                     not .0008*W*H<area<.92*W*H or (base_mode==2 and area<.023*W*H)):
                 continue
-            mode=base_mode
+            mode=1 if base_mode==3 else base_mode
             ratio=cv2.contourArea(c)/area
             if ratio<.83:
                 if mode==2 or area<W*H*.002 or min(w,h)<22:continue
@@ -166,8 +169,13 @@ def measure(image,key,words=None):
             st.update(geometry='ellipse' if mode==4 else 'diamond',rounded=False,dash=False,
                       fill=hex_color(fill),stroke=hex_color(stroke) if stroke.min()<210 else '',
                       ink='151515' if fill.mean()>135 else 'FFFFFF',flat=float((np.max(abs(core-fill),axis=1)<25).mean()))
-        if (w*h>.025*W*H and (children or len(names)>=4) and st['stroke']):
-            panels.append(dict(bounds=bounds,stroke=st['stroke'],dash=st['dash'],rounded=st['rounded'],children=children))
+        fill=st['fill'] if st['flat']>.58 and min(bytes_to_rgb(st['fill']))<245 and mode!=2 else ''
+        if fill and not st['stroke'] and ratio<.997:st['rounded']=True
+        if w*h>.025*W*H and (children or len(names)>=4) and (st['stroke'] or fill):
+            panels.append(dict(bounds=bounds,stroke=st['stroke'],fill=fill,dash=st['dash'],rounded=st['rounded'],children=children))
+            # A filled panel containing only text can also be reused as a single module.
+            if fill and not children and w*h<.45*W*H:
+                parts.append(dict(key=key,box=len(parts),label=' '.join(names[:2])[:80],bounds=bounds,native=True,**st))
             continue
         if (mode==2 or children or st['flat']<.6 or w*h>.78*W*H or
                 (not st['stroke'] and min(bytes_to_rgb(st['fill']))>=247)):
@@ -190,8 +198,6 @@ def measure(image,key,words=None):
     dx,dy=np.ptp(midpoints,axis=0) if len(parts)>1 else image.size
     profile=dict(size=list(image.size),panels=panels[:16],bars=len(bars),
                  layout='纵向' if dy>dx*1.22 else '横向',count=len(parts))
-    if len(bars)>=3 and len(panels)>=3:
-        parts[0]['icons']=pictograms(img,words,sx,sy)
     for p in parts:p['profile']=profile
     return parts[:64]
 

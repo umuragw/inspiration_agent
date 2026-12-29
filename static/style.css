@@ -128,7 +128,7 @@ dialog img{display:block;max-width:86vw;max-height:78vh;object-fit:contain}
 .comparison>section{min-width:0}
 .compareBar{display:flex;gap:10px;align-items:center;min-height:44px;white-space:nowrap}
 .compareBar button{margin-left:auto;color:var(--green)}
-#compareSelect{min-width:0;max-width:65%;padding:4px 8px;font-size:13px;text-overflow:ellipsis}
+#figure{border:1px solid #ccd7d3;border-radius:6px;padding:5px 8px}
 #compareImage{box-sizing:border-box;width:100%;aspect-ratio:16/9;border:1px solid var(--line);display:block;background:white;object-fit:contain;cursor:zoom-in}
 #compareStats,#compareCaption{margin-top:8px;font-size:13px;color:#566b64;overflow-wrap:anywhere}
 .comparison.full{display:block;max-width:960px;margin:15px auto}

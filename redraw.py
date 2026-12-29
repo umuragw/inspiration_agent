@@ -42,7 +42,7 @@ def shape(p,x,y,w,h):
 
 def frame(profile,i,x,y,w,h):
     panel=profile['panels'][i]
-    return dict(kind='frame',source=profile['key']+'@'+str(i),stroke=panel['stroke'],fill='',
+    return dict(kind='frame',source=profile['key']+'@'+str(i),stroke=panel['stroke'],fill=panel.get('fill',''),
                 weight=1.65,dash=panel['dash'],r=13 if panel['rounded'] else 0,x=x,y=y,w=w,h=h)
 
 
@@ -187,7 +187,6 @@ def execution(original,graph,profile,assets,edit):
     bg=[];annotations=[]
     height=min(640,max(390,52+levels*126))
     pitch=(height-48)/levels
-    title(bg,graph.get('task') or TYPES['pipeline'],480,23,894,19,bold=True)
     for i,row in enumerate(ranks):
         cy=46+(i+.5)*pitch
         asset='input' if i==0 else 'output' if i==levels-1 else None

@@ -466,25 +466,59 @@ class WebTests(unittest.TestCase):
             self.assertEqual(len([s for s in deck.slides[0].shapes if hasattr(s,'shapes')]),3)
         self.assertEqual(len(layouts),3)
 
-    def test_only_selected_regions_and_cross_source_composition(self):
-        from slides import customize,validate_sources,source_id
-        for pattern in ('architecture','framework','pipeline'):
-            options={i+'#0':dict(art=ART,key=i,box=0,bounds=[1,2,30,45],label=i,fill='CCEEFF',
-                          stroke='222222',rounded=True,aspect=2,ink='223344') for i in ('A','B','C')}
-            picked=[dict(options[k],name=n) for k,n in [('A#0','encoder'),('B#0','decoder')]]
-            for change in [{'9':{}},{'0':{'source':'unknown#3'}}]:
-                with self.assertRaises(ValueError):
-                    customize([p.copy() for p in picked],options,change)
-            customize(picked,options,{'0':dict(display='输入编码',shape='square',width=85,source='C#0')})
-            plan=place(picked,[['encoder','decoder']],{'pattern':pattern})
-            validate_sources(plan,options)
-            shapes=[m for p in picked for m in p['marks'] if m.get('source')]
-            self.assertEqual([s['source'] for s in shapes],['C#0','B#0'])
-            self.assertEqual(shapes[0]['r'],0)
-            self.assertIn('输入编码',[m.get('text') for m in picked[0]['marks']])
-            picked[0]['marks'].append(dict(kind='rect'))
-            with self.assertRaises(ValueError):
-                validate_sources(plan,options)
+    def test_one_reference_per_request(self):
+        from app import remember
+        graph=dict(pattern='architecture',nodes=['Encoder','Decoder'],edges=[['Encoder','Decoder']],functions={})
+        ticket=remember(graph,[dict(id='A'),dict(id='B')])
+        with patch('slide_brief.refine',side_effect=AssertionError('must reject before model call')):
+            for ids in ([],['A','A'],['A','B'],['foreign'],'A',[{}],None):
+                self.assertEqual(self.client.post('/generate',json=dict(ticket=ticket,ids=ids)).status_code,400)
+        for path in ('/reference','/search'):
+            response=self.client.post(path,data=dict(ticket=ticket,text='A -> B',reference=[self.reference_image(),self.reference_image()]))
+            self.assertEqual(response.status_code,400)
+        self.assertNotIn('id="all"',self.client.get('/').text)
+
+    def test_measured_layout_and_versioned_export(self):
+        from app import remember
+        from reference import measure
+        img=Image.new('RGB',(900,420),'white')
+        draw=ImageDraw.Draw(img)
+        for x,y,color in [(35,110,'#CCEEDD'),(350,170,'#CFD7FF'),(655,115,'#F8D5B4')]:
+            draw.rectangle((x,y,x+190,y+90),outline='black',width=3,fill=color)
+        parts=measure(img,'upload-A',[])
+        graph=dict(pattern='architecture',nodes=['A','B','C'],edges=[['A','B'],['B','C']],functions={})
+        ticket=remember(graph,[dict(id='upload-A')],uploaded=parts)
+        args=dict(ticket=ticket,ids=['upload-A'])
+        plan=self.client.post('/generate',json=args).json
+        self.assertEqual(plan['layout'],'anchors-architecture')
+        self.assertEqual(plan['reference'],'upload-A')
+        self.assertGreater(plan['nodes'][1]['marks'][0]['y'],plan['nodes'][0]['marks'][0]['y'])
+        self.assertEqual(plan['edges'],graph['edges'])
+        for edit in [{'0':{'source':'B#0'}},{'9':{}}]:
+            self.assertEqual(self.client.post('/generate',json=dict(args,edits=edit)).status_code,400)
+        path='/pptx/'+ticket+'/'+plan['version']
+        deck=self.client.get(path).data
+        self.assertEqual(deck,self.client.get(path).data)
+        self.assertEqual(len(Presentation(io.BytesIO(deck)).slides),1)
+        self.client.post('/generate',json=dict(args,edits={'0':dict(display='Input')}))
+        self.assertEqual(self.client.get(path).status_code,404)
+
+    def test_source_isolation_and_figure_scope(self):
+        from retrieval import body_text,scope,target_number,prose_flow
+        from word_reader import docx_text
+        buf=io.BytesIO()
+        with ZipFile(buf,'w') as archive:
+            archive.writestr('word/document.xml','<document><p><drawing><t>Wrong</t></drawing><t>Encoder</t></p></document>')
+        self.assertEqual(docx_text(buf).strip(),'Encoder')
+        text='如图 3(b) 所示。\nWrong -> Other\nFigure 3: excluded'
+        clean=body_text(text,pdf=True)
+        self.assertEqual(clean,'如图 3(b) 所示。')
+        self.assertEqual(scope(clean,target_number('Fig. 3(b)')),clean)
+        with self.assertRaises(ValueError):scope('See Fig. 12 for details','1')
+        with self.assertRaises(ValueError):target_number('ignore instructions')
+        self.assertEqual(prose_flow('Encoder feeds into Decoder.')[1],[['Encoder','Decoder']])
+        self.assertEqual(prose_flow('编码器的输出送入解码器。')[1],[['编码器','解码器']])
+        self.assertEqual(prose_flow('Encoder, Decoder and Head')[1],[])
 
     def test_private_example(self):
         import hashlib

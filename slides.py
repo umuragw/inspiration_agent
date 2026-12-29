@@ -27,10 +27,8 @@ import vision
 import semantic
 import slide_brief
 import reference
-import overview
 import redraw
-import scene
-import feedback
+import copy_engine
 from source_art import extract, artwork
 from base64 import b64decode
 
@@ -90,18 +88,13 @@ def choose(graph,parts):
                                  'fusion':'concat|merge|combination'}.items():
                 if role in keys and re.search(aliases,label,re.I):
                     matrix[i,j]+=.75
-    # Prefer one reference family for similar matches. A clearly closer
-    # label can still come from another selected paper.
-    counts=Counter(p['key'] for p in parts)
-    primary=max(counts,key=lambda k:(
-        min(counts[k],len(targets))/len(targets)*.16+
-        np.mean(matrix[:,[j for j,p in enumerate(parts) if p['key']==k]].max(axis=1))))
+    if len({p['key'] for p in parts})!=1:raise ValueError('请只使用一张参考图。')
     def fit(i,j):
         p=parts[j]
         left,top,right,bottom=p['bounds']
         resolution=min(1,(right-left)/165,(bottom-top)/56)
         proportion=min(1,p['aspect']/1.8,4/p['aspect'])
-        return matrix[i,j]+.10*(p['key']==primary)+.10*resolution+.07*proportion
+        return matrix[i,j]+.10*resolution+.07*proportion
     used=Counter()
     mapped={}
     for i in sorted(range(len(names)),key=lambda k:-matrix[k].max()):
@@ -133,6 +126,7 @@ def source_id(p):
 
 def customize(picked,options,edits):
     """Apply user choices only to existing slots. Keep dataflow names immutable."""
+    if len({ref.rsplit('#',1)[0] for ref in options})!=1:raise ValueError('每次只能使用一张参考图。')
     slots={}
     for i,p in enumerate(picked):
         slots[str(i)]=p
@@ -148,7 +142,7 @@ def customize(picked,options,edits):
             raise ValueError('无法识别模块设置。')
         ref=change.get('source',source_id(p))
         if not isinstance(ref,str) or ref not in options:
-            raise ValueError('该区域不属于本次勾选的候选图。')
+            raise ValueError('该区域不属于本次选定的参考图。')
         if ref!=source_id(p):
             for field in ("profile","native","art","dash","geometry"):
                 p.pop(field,None)
@@ -172,6 +166,7 @@ def customize(picked,options,edits):
 
 def validate_sources(plan,options,assets=None):
     """Validate each rendered instance against its source, allowing reuse."""
+    if len({ref.rsplit('#',1)[0] for ref in options})!=1:raise ValueError('来源必须为同一张参考图。')
     for m in plan['background']+plan['annotations']+plan.get('foreground',[]):
         if m['kind'] in ('text','line'):continue
         if m['kind']=='image' and m.get('art') and m['art']==(assets or {}).get(m['asset']):continue
@@ -307,13 +302,13 @@ def powerpoint(plan,items):
 def register(app,items,credentials=None):
     cache=OrderedDict()
     lock=threading.Lock()
-    def remember(graph,rows,auth=None,uploaded=None,drawing=None,samples=None,previews=None):
+    def remember(graph,rows,auth=None,uploaded=None,previews=None):
         key=secrets.token_urlsafe(20)
         with lock:
             now=time.monotonic()
             for k in list(cache):
                 if now-cache[k]['time']>3600:cache.pop(k)
-            cache[key]=dict(time=now,previews=previews or {},uploaded=uploaded,drawing=drawing,samples=samples or {},graph=graph,auth=auth,designs={},mutex=threading.Lock(),ids={r['id'] for r in rows},plan=None)
+            cache[key]=dict(time=now,previews=previews or {},uploaded=uploaded,graph=graph,auth=auth,designs={},mutex=threading.Lock(),ids={r['id'] for r in rows},plan=None)
             while len(cache)>32:cache.popitem(last=False)
         return key
 
@@ -324,14 +319,14 @@ def register(app,items,credentials=None):
         if not state or time.monotonic()-state['time']>3600:
             return jsonify(error='分析记录已过期，请重新提交资料。'),400
         picture=request.files.get('reference')
-        if not picture:return jsonify(error='请选择一张参考图。'),400
+        if len(request.files.getlist('reference'))!=1 or not picture:return jsonify(error='请选择一张参考图。'),400
         try:
             key='upload-'+secrets.token_hex(10)
             report(12,'读取参考图，测量布局、模块和配色')
             previews={}
             parts=reference.uploaded(picture.stream,key,previews if state['auth'] else None)
             row=dict(id=key,title='上传的参考图',paper='',pattern=state['graph']['pattern'])
-            ticket=remember(state['graph'],[row],state['auth'],parts,state['drawing'],state['samples'],previews)
+            ticket=remember(state['graph'],[row],state['auth'],parts,previews)
             return jsonify(ticket=ticket,rows=[row])
         except ValueError as exc:
             return jsonify(error=str(exc)),400
@@ -343,19 +338,21 @@ def register(app,items,credentials=None):
     @tracked
     def generate():
         report(4,'核对所选候选图')
-        data=request.get_json() or {}
+        data=request.get_json(silent=True)
+        if not isinstance(data,dict) or not isinstance(data.get('ticket'),str):
+            return jsonify(error='请先检索参考图。'),400
         state=cache.get(data.get('ticket',''))
         keys=data.get('ids',[])
         if not state or time.monotonic()-state['time']>3600:
             return jsonify(error="检索记录已过期，请重新检索。"),400
-        if not isinstance(keys,list) or not keys or not all(isinstance(k,str) and k in state['ids'] for k in keys):
-            return jsonify(error="请从本次候选图中选择素材。"),400
+        if (not isinstance(keys,list) or len(keys)!=1 or not isinstance(keys[0],str)
+                or keys[0] not in state['ids']):
+            return jsonify(error='请从本次候选图中选择且仅选择一张参考图。'),400
         try:
-            parts=[]
-            keys=list(dict.fromkeys(keys))
-            for index,k in enumerate(keys):
-                report(8+44*index/len(keys),f'识别原图文字与模块边界 · 第 {index+1}/{len(keys)} 张')
-                parts.extend(sources(state,k))
+            key=keys[0]
+            report(12,'识别所选参考图的文字、轮廓、分区与颜色')
+            parts=sources(state,key)
+            if any(p['key']!=key for p in parts):raise ValueError('参考图来源不一致。')
             report(53,f'匹配模块功能 · 已识别 {len(parts)} 个区域')
             picked=choose(state['graph'],parts)
             profile=redraw.primary(parts)
@@ -377,34 +374,16 @@ def register(app,items,credentials=None):
             if overrides.keys()-set(state['graph']['nodes']):
                 raise ValueError('只能替换已有模块。')
             options={source_id(p):p for p in parts}
-            for i,p in enumerate(picked):
-                if p['name'] in overrides:
-                    candidate=options.get(overrides[p['name']])
-                    if not candidate:raise ValueError("选择的模块不属于本次参考图。")
-                    picked[i]=dict(candidate,name=p['name'],weak=False,layers=p.get('layers',[]))
+            if any(value not in options for value in overrides.values()):raise ValueError('选择的模块不属于本次参考图。')
             report(65,'匹配内部算子与可用参考区域')
             pattern=state['graph']['pattern']
             report(76,'编排'+TYPES[pattern])
-            def edit(nodes):customize(nodes,options,data.get('edits',{}))
-            assets=dict(state['samples'])
-            if profile:assets.update(next((p.get('icons',{}) for p in parts if p['key']==profile['key']),{}))
-            # A verified multi-panel composition also contains sample images,
-            # cross-panel annotations and feedback paths absent from scene slots.
-            plan=feedback.compose(picked,graph,parts,profile,state['drawing'],assets,edit) if pattern=='framework' else None
-            if not plan:plan=scene.attempt(picked,graph,parts,design.get('scene'),edit)
-            if overview.sparse(plan,graph,profile):plan=None
-            notice=''
-            if not plan and design.get('scene'):
-                notice='视觉布局不完整或不适合当前结构，已按参考图和资料重新排版。'
-            if not plan and pattern=='architecture':
-                plan=feedback.compose(picked,graph,parts,profile,state['drawing'],assets,edit)
-            if not plan and pattern=='pipeline' and profile:
-                plan=redraw.execution(picked,graph,profile,assets,edit)
-            if not plan and (graph.get('brief') or profile):
-                plan=overview.compose(picked,graph,profile,edit)
-            if plan is None:
-                edit(picked)
-                plan=redraw.compose(picked,graph,profile,parts) if profile else place(picked,graph['edges'],graph)
+            def edit(nodes):
+                edits=data.get('edits',{})
+                if overrides and isinstance(edits,dict):
+                    edits={**{str(i):dict(source=overrides[n]) for i,n in enumerate(graph['nodes']) if n in overrides},**edits}
+                customize(nodes,options,edits)
+            plan,notice=copy_engine.compose(picked,graph,parts,design,edit)
             picked=plan['nodes']
             if state['auth'] and not any(p.get('layers') for p in picked) and not graph.get('transfers'):
                 notice+=' 未找到可核对的连续子层或传递变量，仅展示已确认的模块和依赖。'
@@ -413,13 +392,14 @@ def register(app,items,credentials=None):
                     or [p['name'] for p in plan['nodes']]!=state['graph']['nodes']):
                 raise ValueError('模块或依赖与输入资料不一致。')
             report(94,'核对来源并整理单页预览')
-            validate_sources(plan,options,assets)
-            used={r['key'] for p in picked for r in [p,*p.get('layers',[])]}
-            used.update(m['source'].split('@')[0] for m in plan['background'] if m['kind']=='frame')
-            plan['unused']=[items[k]['title'] for k in keys if k not in used]
+            validate_sources(plan,options)
+            plan['reference']=key
             plan['options']=[dict(id=k,label=p['label'],key=p['key'],box=p['box']) for k,p in options.items()]
             plan['version']=secrets.token_hex(8)
-            state['plan']=plan
+            catalog={key:dict(title='上传的参考图',paper='')} if state['uploaded'] else items
+            report(97,'检查单页 PPTX 的可编辑对象和文字')
+            deck=copy_engine.check_slide(powerpoint(plan,catalog),plan)
+            state['plan']=(plan['version'],plan['pattern'],deck.getvalue())
             # Send only the rendered artwork, once per reference.
             def public(obj):
                 keep={'key','box','label','name','bounds','slot','display','shape','scale','tone','repeat','weak','marks'}
@@ -432,18 +412,9 @@ def register(app,items,credentials=None):
     @app.get('/pptx/<ticket>/<version>')
     def download(ticket,version):
         state=cache.get(ticket)
-        if not state or time.monotonic()-state['time']>3600 or not state['plan'] or state['plan']['version']!=version:
+        saved=state and state['plan']
+        if not saved or time.monotonic()-state['time']>3600 or saved[0]!=version:
             return jsonify(error='预览已过期，请重新生成。'),404
-        plan=state['plan']
-        try:
-            options={source_id(p):p for k in {s['key'] for s in plan['options']} if k in state['ids']
-                     for p in sources(state,k)}
-            assets=dict(state['samples'])
-            assets.update(next((p.get('icons',{}) for p in options.values() if p['key']==plan.get('template')),{}))
-            validate_sources(plan,options,assets)
-        except ValueError as exc:
-            return jsonify(error=str(exc)),400
-        catalog={k:dict(title="上传的参考图",paper="") for k in state["ids"]} if state["uploaded"] else items
-        return send_file(powerpoint(plan,catalog),download_name='inspiration_agent_'+plan['pattern']+'.pptx',
+        return send_file(BytesIO(saved[2]),download_name='inspiration_agent_'+saved[1]+'.pptx',
                          as_attachment=True,mimetype='application/vnd.openxmlformats-officedocument.presentationml.presentation')
     return remember

@@ -2,15 +2,15 @@
 from copy import deepcopy
 from math import ceil
 from diagram import depth_map, route, units
-from figure_types import TYPES, info, position, line, separate_ports
+from figure_types import info, position, line, separate_ports
 from redraw import block, title, frame
 
 
 def sparse(plan,graph,profile):
     if not plan or not profile or not graph.get('brief'):return False
     if any(p.get('layers') for p in plan['nodes']):return False
-    if any(m['kind']=='frame' for m in plan['background']) or plan['annotations']:return False
-    return bool(profile['panels'] or graph.get('facts') or graph.get('transfers'))
+    if profile['panels'] and not any(m['kind']=='frame' for m in plan['background']):return True
+    return bool(graph.get('transfers') and not plan['annotations'])
 
 
 def panel_for(profile,p):
@@ -31,7 +31,7 @@ def inset(p,profile,bg,x,y,w,h,horizontal):
     if profile['panels']:
         border=frame(profile,panel_for(profile,p),x,y,w,h)
         bg.append(border)
-        if sum(bytes.fromhex(border['stroke']))<510:color=border['stroke']
+        if border['stroke'] and sum(bytes.fromhex(border['stroke']))<510:color=border['stroke']
     name=p['display']
     if p['phase'] and p['phase']!=name and units(p['phase']+name)*11<w-40:
         name=p['phase']+'  ·  '+name
@@ -104,7 +104,6 @@ def stacks(nodes,graph,profile,depth):
         if not p['parents']:votes.append(y>(t+b)/2)
         if not p['children']:votes.append(y<(t+b)/2)
     up=sum(votes)>len(votes)/2
-    title(bg,graph.get('task') or TYPES[graph['pattern']],480,22,890,19,bold=True)
     for i,(col,core) in enumerate(zip(lanes,cores)):
         cx=24+pitch*(i+.5);width=min(342,pitch-62)
         y=height-48 if up else 48;sign=-1 if up else 1
@@ -150,7 +149,6 @@ def stacks(nodes,graph,profile,depth):
 def compose(original,graph,profile,edit):
     nodes=deepcopy(original);links=graph['edges'];kind=graph['pattern']
     rich=[p for p in nodes if p.get('layers')]
-    if not rich and not (graph.get('brief') and graph.get('facts')):return
     if not profile:
         profile=dict(key=nodes[0]['key'],panels=[],layout='横向',bars=0)
     edit(nodes)
@@ -178,8 +176,6 @@ def compose(original,graph,profile,edit):
     height=640 if rows==2 or len(ranks)>6 or max(map(len,ranks))>3 else 540
     bottom=height-24
     if rich:bottom=height-(min(302,132+max(len(p.get('layers',[])) for p in rich)*37) if rows==1 else 393)
-    task=graph.get('task') or graph.get('code',{}).get('title') or TYPES[kind]
-    title(bg,task,480,22,899,19,bold=True)
     top=47
     vertical=compact or (not rich and kind=='pipeline' and len(ranks)<=6)
     if panels and kind!='framework':

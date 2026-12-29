@@ -4,7 +4,7 @@ const elem = (tag, text='', css='') => {
   const e = document.createElement(tag);
   e.textContent=text; e.className=css; return e;
 };
-let page=0,searching=false,queryVersion=0,ticket='',candidates=[],selection=new Set();
+let page=0,searching=false,queryVersion=0,ticket='',candidates=[],selection='';
 const typeNames={architecture:'模型结构图',pipeline:'流程图',framework:'方法框架图'};
 const controls=$('query').elements;
 let modelRequest=0, expiry=0, expiryTimer;
@@ -30,7 +30,7 @@ $('deep').onchange=()=>{if(paperDemo)selectMode();syncAnalysis();load();};
 $('apiKey').oninput=resetModels;
 $('fetchModels').onclick=()=>requestModels('fetch');
 $('forgetKey').onclick=()=>requestModels('clear');
-$('model').onchange=()=>sessionStorage.setItem('ia_model',$('model').value);
+$('model').onchange=()=>{sessionStorage.setItem('ia_model',$('model').value);if(searching)load();};
 async function requestModels(action){
   const current=++modelRequest;
   const key=action==='fetch'?$('apiKey').value.trim():'';
@@ -82,15 +82,20 @@ function changeReference(file){if(file && selectReference(file))load();}
 $('refFile').onchange=e=>changeReference(e.target.files[0]);
 $('clearRef').onclick=()=>{selectReference(null);load();};
 $('refDrop').ondragover=e=>e.preventDefault();
-$('refDrop').ondrop=e=>{e.preventDefault();changeReference(e.dataTransfer.files[0]);};
+$('refDrop').ondrop=e=>{
+  e.preventDefault();
+  if(e.dataTransfer.files.length!==1){$('message').textContent='请只拖入一张参考图。';return;}
+  changeReference(e.dataTransfer.files[0]);
+};
 document.addEventListener('paste',e=>{
   if($('searchView').hidden||building)return;
+  if(e.clipboardData.files.length>1){e.preventDefault();$('message').textContent='请只粘贴一张参考图。';return;}
   const file=e.clipboardData.files[0];
   if(file?.type.startsWith('image/')){e.preventDefault();changeReference(file);}
 });
 function directMode(data){
-  direct=true;ticket=data.ticket;candidates=data.rows;selection=new Set([data.rows[0].id]);
-  $('pick').hidden=false;$('all').hidden=$('switchRef').hidden=true;
+  direct=true;ticket=data.ticket;candidates=data.rows;selection=data.rows[0].id;
+  $('pick').hidden=false;$('switchRef').hidden=true;
   $('cards').replaceChildren();$('message').replaceChildren();$('heading').textContent='已上传参考图';
   $('generate').textContent='按参考图生成';syncPick();
 }
@@ -110,6 +115,8 @@ function sourceURL(id){return id.startsWith('upload-')?previewUrl:'/image/'+id;}
 function selectMode(){
   paperDemo=false;
   const mode=controls.mode.value, textMode=mode==='text', doc=mode==='document';
+  $('figure').disabled=mode==='code';
+  $('figure').closest('.local').hidden=mode==='code';
   $('text').disabled=$('text').hidden=!textMode;
   $('drop').hidden=$('file').disabled=textMode;
   $('file').value='';$('file').required=!textMode;
@@ -174,7 +181,7 @@ function renderCards(rows){
     pic.onclick=()=>zoom(row.id);
     choose.hidden=!searching;choose.dataset.id=row.id;
     choose.onclick=()=>{
-      if(selection.has(row.id))selection.delete(row.id);else selection.add(row.id);
+      selection=row.id;
       syncPick();
     };
     meta.append(elem('b',row.venue.toUpperCase()+' '+row.year),elem('span',typeNames[row.pattern]));
@@ -190,10 +197,10 @@ async function load(isSearch=false, requestedPage=0){
     $('credentials').scrollIntoView({block:'nearest'});return;
   }
   const serial=++queryVersion;
-  building=false;direct=false;previous=null;$('all').hidden=$('switchRef').hidden=false;
+  building=false;direct=false;previous=null;$('switchRef').hidden=false;
   $('parseMeter').hidden=$('buildMeter').hidden=true;
   searching=isSearch; page=requestedPage;
-  selection.clear();candidates=[];ticket='';$('pick').hidden=true;$('progress').textContent='';
+  selection='';candidates=[];ticket='';$('pick').hidden=true;$('progress').textContent='';
   $('cards').replaceChildren();$('pages').hidden=true;
   const filters={venue:$('venue').value,pattern:controls.pattern.value};
   $('message').textContent='';
@@ -220,6 +227,7 @@ async function load(isSearch=false, requestedPage=0){
     if(serial===queryVersion){$('message').textContent=e.message;$('heading').textContent='检索未完成';$('cards').replaceChildren();$('pages').hidden=true;}
   }finally{if(serial===queryVersion)$('submit').disabled=false;}
 }
+$('text').oninput=$('figure').oninput=()=>{if(searching)load();};
 $('query').onsubmit=e=>{e.preventDefault();load(true);};
 $('query').onreset=()=>setTimeout(()=>{selectReference(null);$('venue').value='';syncAnalysis();selectMode();load();});
 // A filter change must never silently trigger another paid request.
@@ -250,6 +258,7 @@ $('drop').ondrop=e=>{
   if(e.dataTransfer.files.length===1){$('file').files=e.dataTransfer.files;$('file').onchange();}
 };
 $('example').onclick=()=>{
+  $('figure').value='';
   const paper=$('example').dataset.paper;
   if(paper){
     $('deep').checked=false;syncAnalysis();
@@ -265,7 +274,7 @@ $('example').onclick=()=>{
 };
 function describe(g){
   const host=$('message');
-  host.append(elem('strong',g.reader+(g.semantic?' · 中英文语义匹配':'')+(g.illustrations?' · 识别到 '+g.illustrations+' 个插图区域':'')));
+  host.append(elem('strong',g.reader+(g.semantic?' · 中英文语义匹配':'')));
   if(paperDemo)host.append(elem('p',g.note));
   for(const [name,text] of [['任务',g.task],['创新点',g.innovation],['方法',g.method]]){
     if(text)host.append(elem('p',name+'　'+text));
@@ -282,28 +291,24 @@ function describe(g){
 function zoom(id){$('big').src=sourceURL(id);$('zoom').showModal();}
 $('close').onclick=()=>$('zoom').close();
 function syncPick(){
-  $('picked').textContent='已选 '+selection.size+' / '+candidates.length;
-  $('all').textContent=selection.size===candidates.length?'取消全选':'全选';
-  $('generate').disabled=building||!selection.size;
-  $('refAfter').disabled=$('all').disabled=$('back').disabled=building;
+  $('picked').textContent=selection?'已选 1 张参考图':'请选择 1 张参考图';
+  $('generate').disabled=building||!selection;
+  $('refAfter').disabled=$('back').disabled=building;
   $('download').setAttribute('aria-disabled',String(building));
   for(const el of document.querySelectorAll('article button,.origin select,.origin input,.origin button'))el.disabled=building;
   for(const b of document.querySelectorAll('article button')){
-    const on=selection.has(b.dataset.id);
+    const on=selection===b.dataset.id;
     b.setAttribute('aria-pressed',on);b.closest('article').classList.toggle('chosen',on);
     b.textContent=on?'✓ 已选用':'选用';
   }
 }
-$('all').onclick=()=>{
-  selection=new Set(selection.size===candidates.length?[]:candidates.map(c=>c.id));syncPick();
-};
 $('generate').onclick=()=>generate({});
 async function generate(edits){
   const serial=queryVersion;
   if(building)return;
   building=true;syncPick();
   $('progress').textContent='';
-  const ids=[...selection];
+  const ids=[selection];
   const meter=$('preview').hidden?$('buildMeter'):$('previewMeter');
   try{
     const plan=await tracked('/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,ids,edits})},meter,'生成'+typeNames[controls.pattern.value],serial);
@@ -321,19 +326,11 @@ function svgNode(tag,attrs){
   return node;
 }
 function compare(plan,parts){
-  const picker=$('compareSelect'), ids=[...selection], current=picker.value;
-  const labels=new Map(candidates.map(r=>[r.id,r.title]));
-  picker.replaceChildren(...ids.map((key,i)=>new Option('图 '+(i+1)+' · '+labels.get(key),key)));
-  picker.hidden=ids.length===1;
-  if(ids.includes(current))picker.value=current;
-  function show(){
-    const id=picker.value, used=parts.filter(p=>p.key===id).length;
-    $('compareImage').style.aspectRatio='960 / '+(plan.height||540);
-    $('compareImage').src=sourceURL(id);
-    $('compareCaption').textContent=labels.get(id)+' · 采用 '+used+' 处模块';
-  }
-  picker.onchange=show;show();
-  $('compareImage').onclick=$('zoomRef').onclick=()=>zoom(picker.value);
+  const id=plan.reference;
+  $('compareImage').style.aspectRatio='960 / '+(plan.height||540);
+  $('compareImage').src=sourceURL(id);
+  $('compareCaption').textContent=candidates.find(r=>r.id===id).title+' · 采用 '+parts.length+' 处模块';
+  $('compareImage').onclick=$('zoomRef').onclick=()=>zoom(id);
   $('compareStats').textContent=plan.nodes.length+' 个主模块 · '+(parts.length-plan.nodes.length)+' 个子层 · '+plan.edges.length+' 条模块连接';
   const toggle=$('toggleCompare');
   function setFull(full){
@@ -421,7 +418,7 @@ function draw(plan){
     const change=elem('select');
     change.setAttribute('aria-label','更换 '+m.name+' 的参考模块');
     for(const opt of plan.options){
-      const option=elem('option','图 '+([...selection].indexOf(opt.key)+1)+' · '+opt.label+' (#'+opt.box+')');
+      const option=elem('option',opt.label+' (#'+opt.box+')');
       option.value=opt.id;option.selected=opt.id===chosen[m.slot].source;change.append(option);
     }
     const name=elem('input'), shape=elem('select'), width=elem('select'), apply=elem('button','应用');
@@ -452,7 +449,7 @@ function draw(plan){
     if(m.weak)desc.append(elem('small','名称相似度低，请核对'));
     box.append(pic,desc);$('origins').append(box);
   }
-  $('unused').textContent=[plan.notice,plan.unused.length?'本次未采用的参考图　'+plan.unused.join('、'):''].filter(Boolean).join('　');
+  $('unused').textContent=plan.notice;
   $('sheet').replaceChildren(svg);compare(plan,parts);
   $('download').href='/pptx/'+ticket+'/'+plan.version;
   $('searchView').hidden=true;$('preview').hidden=false;window.scrollTo(0,0);
@@ -461,7 +458,7 @@ $('back').onclick=()=>{
   $('preview').hidden=true;$('searchView').hidden=false;
   if(previous){
     ({ticket,candidates,selection}=previous);$('heading').textContent=previous.heading;
-    selectReference(null);direct=false;previous=null;$('all').hidden=$('switchRef').hidden=false;
+    selectReference(null);direct=false;previous=null;$('switchRef').hidden=false;
     $('generate').textContent='生成'+typeNames[controls.pattern.value]+'　→';renderCards(candidates);syncPick();
   }
   (direct?$('query'):$('heading')).scrollIntoView();
