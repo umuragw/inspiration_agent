@@ -1,0 +1,1 @@
+Selected components and styles from [BoardUI](https://github.com/BoardUI/boardui/tree/8190cb4318307e7c3ed193e2a6bc6c18fcc73517) under the MIT license in LICENSE. The application imports these sources via the @ alias.

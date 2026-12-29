@@ -61,36 +61,3 @@ def apply_review(graph,source,review):
         graph['functions'][name]=role
         steps=review.get('steps',{}).get(name,[])
         graph['facts'][name]=dict(phase=phase,input=src,output=dst,steps=steps[:5])
-
-
-def match_upload(upload):
-    """Use local annotations only when every byte of the submitted PDF matches."""
-    if not CONFIG.is_file():return None
-    try:
-        data=json.loads(CONFIG.read_text(encoding='utf-8-sig'))
-        upload.stream.seek(0)
-        return data if hashlib.sha256(upload.stream.read()).hexdigest()==data['sha256'] else None
-    except (ValueError,OSError,KeyError,TypeError):return None
-    finally:upload.stream.seek(0)
-
-
-def sample_crops(upload,review):
-    if not review or not review.get('crops'):return {}
-    import pypdfium2 as pdfium
-    from contextlib import closing
-    from base64 import b64encode
-    result={}
-    upload.stream.seek(0)
-    try:
-        with pdfium.PdfDocument(upload.stream) as pdf:
-            for name,coords in review['crops'].items():
-                page,x,y,u,v=coords
-                if not (0<=x<u<=1 and 0<=y<v<=1 and name in ('input','output')):continue
-                with closing(pdf[page-1]) as pg:
-                    w,h=pg.get_size()
-                    scale=min(6,360/max(w*(u-x),h*(v-y)))
-                    with closing(pg.render(scale=scale,crop=(w*x,h*(1-v),w*(1-u),h*y))) as bitmap:
-                        buf=BytesIO();bitmap.to_pil().convert('RGB').save(buf,'PNG')
-                        result[name]=b64encode(buf.getvalue()).decode('ascii')
-    finally:upload.stream.seek(0)
-    return result

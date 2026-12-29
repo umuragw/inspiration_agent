@@ -1,5 +1,6 @@
 import json
 import hmac
+import hashlib
 import secrets
 import time
 from collections import OrderedDict
@@ -10,10 +11,8 @@ from threading import Lock
 from flask import Flask, abort, jsonify, render_template, request, send_file
 from pypdf import PdfReader
 from PIL import Image
-from analysis_model import Search
-from retrieval import retrieve, extract, body_text, target_number
-import reference
-from slides import register
+from analysis_model import Search, matches
+from retrieval import retrieve, body_text, target_number
 from progress import report, tracked
 import language
 import paper_demo
@@ -32,12 +31,21 @@ labels = ROOT / "labels"
 thumbnails = ROOT / "thumbs"
 thumbnails.mkdir(exist_ok=True)
 ocr_text = {}
+ocr_positions = {}
 for f in labels.glob("*.json"):
     if f.stem in items:
-        ocr_text[f.stem] = " ".join(row[4] for row in json.loads(f.read_bytes()))
-searcher = Search(items.values(), ocr_text)
+        lines = json.loads(f.read_bytes())
+        ocr_text[f.stem] = " ".join(row[4] for row in lines)
+        ocr_positions[f.stem] = lines
+searcher = Search(items.values(), ocr_text, ocr_positions)
 cache_lock = Lock()
-remember = register(app,items,lambda: current_handle())
+# Reuse results across restarts, but not across library or retrieval code changes.
+revision = hashlib.sha256(json.dumps(items, sort_keys=True).encode())
+revision.update(json.dumps(ocr_positions, sort_keys=True).encode())
+for module in ('ranking.py', 'app.py', 'retrieval.py', 'analysis_model.py', 'language.py', 'paper_demo.py', 'semantic.py', 'vision.py', 'word_reader.py'):
+    revision.update(Path(__file__).with_name(module).read_bytes())
+search_revision = revision.hexdigest()[:24]
+years = sorted({r["year"] for r in items.values() if isinstance(r["year"], int)}, reverse=True)
 
 
 @app.after_request
@@ -56,7 +64,15 @@ def too_large(error):
 
 @app.get("/")
 def home():
-    return render_template("index.html", total=len(items),demo=paper_demo.title(),plaintext=language.unencrypted(), venues=sorted({r["venue"] for r in items.values()}))
+    try:
+        service = hashlib.sha256(language.base_url().encode()).hexdigest()[:24]
+    except (OSError, ValueError):
+        service = ''
+    demo = paper_demo.title()
+    demo_revision = hashlib.sha256(paper_demo.CONFIG.read_bytes()).hexdigest()[:24] if demo else ''
+    return render_template('index.html', total=len(items), years=years, demo=demo,
+                           plaintext=language.unencrypted(), venues=sorted({r['venue'] for r in items.values()}),
+                           revision=search_revision, service=service, demo_revision=demo_revision)
 
 
 # Model lists are scoped to the service and key.
@@ -74,14 +90,6 @@ def check_client(key):
     if not language.available(key):
         raise ValueError('请填写此服务的专用 API Key。')
     return hmac.digest(model_secret,(language.base_url()+'\n'+key.strip()).encode(),'sha256')
-
-
-def current_handle():
-    check_origin()
-    saved=key_session.read(language.base_url())
-    if not saved:
-        raise ValueError('密钥已过期。')
-    return check_client(saved['key']),saved['key']
 
 
 def allowed_models(key,refresh=False):
@@ -144,18 +152,35 @@ def thumb(key):
     return send_file(path, max_age=86400)
 
 
+def year_range(params):
+    single, start, end = (params.get(k, '').strip() for k in ('year', 'year_from', 'year_to'))
+    if not any((single, start, end)):
+        return None
+    if single:
+        if start or end:
+            raise ValueError('请选择单个年份或年份范围。')
+        start = end = single
+    if not all(re.fullmatch('[1-9][0-9]{3}', v) for v in (start, end)):
+        raise ValueError('请填写完整的四位年份或起止年份。')
+    if int(start) > int(end):
+        raise ValueError('起始年份不能晚于结束年份。')
+    return int(start), int(end)
+
+
 @app.get("/browse")
 def browse():
+    try:
+        period = year_range(request.args)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
     venue, pattern = request.args.get("venue"), request.args.get("pattern")
     page = max(0, request.args.get("page", 0, type=int))
-    chosen = [r for r in items.values() if (not venue or r['venue']==venue) and (not pattern or r['pattern']==pattern)]
-    if not pattern and not venue:
-        featured = ["p-segformer-f2","p-detr-f2","p-ldm-f3","p-swinunet-f1","p-clip-f1","p-informer-f2"]
-        chosen = [items[i] for i in featured if i in items] + [r for r in chosen if r['id'] not in featured]
+    chosen = [r for r in items.values() if matches(r, venue, pattern, period)]
+    chosen.sort(key=lambda r: r['year'] if isinstance(r['year'],int) else 0, reverse=True)
     return jsonify(rows=chosen[page*12:page*12+12], count=len(chosen))
 
 
-def read_file(upload, mode):
+def read_file(upload, mode, figure=''):
     ext = Path(upload.filename).suffix.lower()
     if mode == "code" and ext not in CODE:
         raise ValueError("请选择代码或配置文件。Word 和 PDF 请切换至「上传文档」。")
@@ -170,7 +195,7 @@ def read_file(upload, mode):
             pages = []
             total = len(pdf.pages)
             for i, page in enumerate(pdf.pages, 1):
-                pages.append(body_text(page.extract_text() or "", pdf=True))
+                pages.append(body_text(page.extract_text() or "", pdf=True,figure=figure))
                 report(5 + 12*i/total, f"提取 PDF 正文 · {i}/{total} 页")
             text = "\n".join(pages)
         except Exception as exc:
@@ -179,7 +204,7 @@ def read_file(upload, mode):
             raise ValueError("没有可提取的 PDF 文本，请粘贴方法部分。")
         return re.split(r"\n\s*(?:references|参考文献)\s*\n", text, flags=re.I)[0]
     try:
-        return upload.read(400000).decode("utf-8-sig")
+        return upload.read().decode("utf-8-sig")
     except UnicodeError as exc:
         raise ValueError("文本文件请保存为 UTF-8。") from exc
 
@@ -187,13 +212,15 @@ def read_file(upload, mode):
 @app.post("/search")
 @tracked
 def search():
+    started = time.perf_counter()
     report(5, "读取资料")
     try:
         text = request.form.get("text", "").strip()
-        if len(request.files.getlist('reference'))>1:
-            raise ValueError('每次只能上传一张参考图。')
+        if any(key != 'file' for key in request.files) or len(request.files.getlist('file'))>1:
+            raise ValueError('仅支持一份代码或文档。')
+        period = year_range(request.form)
         figure=target_number(request.form.get('figure',''))
-        deep = request.form.get("deep") == "1"
+        deep = request.form.get('deep', '1') == '1'
         api_key = request.form.get('api_key','') if deep else ''
         model = request.form.get('model','') if deep else ''
         if deep:
@@ -201,7 +228,7 @@ def search():
             if not api_key:
                 saved=key_session.read(language.base_url())
                 if not saved:
-                    raise ValueError('密钥已过期，请重新填写并获取模型。')
+                    raise ValueError('请填写 API Key 并获取模型，或关闭深度分析使用本地检索。')
                 api_key=saved['key']
                 allowed=allowed_models(api_key)
             else:
@@ -231,7 +258,7 @@ def search():
         elif mode in {"code", "document"}:
             if not has_file:
                 raise ValueError("请选择要检索的代码文件。" if mode == "code" else "请上传 Word 或 PDF 文档。")
-            source = read_file(upload, mode).strip()
+            source = read_file(upload, mode, figure).strip()
         else:
             raise ValueError("请选择有效的检索方式。")
         if not source:
@@ -239,27 +266,12 @@ def search():
         if mode!='code' and 'def forward(' not in source:
             source=body_text(source)
             if not source.strip():raise ValueError('缺少正文依据，请提供方法描述或代码。')
-        picture=request.files.get('reference')
-        if picture:
-            check_origin()
-            key='upload-'+secrets.token_hex(10)
-            report(20,'读取参考图，测量轮廓、色彩和分区')
-            previews={}
-            parts=reference.uploaded(picture.stream,key,previews if deep else None)
-            graph,_=extract(source,deep,pattern,api_key,model,figure)
-            if review is not None:
-                paper_demo.apply_review(graph,source,review)
-            if not graph['nodes']:
-                raise ValueError('未识别到模块，请启用深度分析，或粘贴如 Encoder → Attention → Decoder 的依赖。')
-            row=dict(id=key,title='上传的参考图',paper='',pattern=graph['pattern'])
-            ticket=remember(graph,[row],(check_client(api_key),model) if deep else None,parts,previews)
-            return jsonify(graph={'pattern':graph['pattern']},rows=[row],ticket=ticket,direct=True)
+        if len(source)>600000:raise ValueError('正文过长，请选取相关方法章节或模型实现。')
         report(18, "整理正文和代码依据")
-        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),deep,api_key,model,review,figure)
+        graph, rows = retrieve(searcher,source,pattern,request.form.get("venue"),deep,api_key,model,review,figure,period)
         report(97, "整理候选图与推荐理由")
-        ticket = remember(graph,rows,(check_client(api_key),model) if deep else None)
         public={'pattern':graph['pattern'],'reader':graph['reader']} if deep else graph
-        return jsonify(graph=public, rows=rows, ticket=ticket)
+        return jsonify(graph=public, rows=rows, elapsed_ms=round((time.perf_counter()-started)*1000, 2))
     except (ValueError, RecursionError) as exc:
         return jsonify(error=str(exc)), 400
 

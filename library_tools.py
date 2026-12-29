@@ -91,11 +91,39 @@ def restore(verify=False, limit=0, workers=6, templates=False):
     return not failures
 
 
+def sync(workers=6):
+    """Restore new catalog entries and refresh stale indexes on startup."""
+    rows = json.loads(INDEX.read_bytes())
+    ok = True
+    if any(not (IMAGES / r['file']).is_file() for r in rows):
+        ok = restore(workers=workers)
+    def indexed(name):
+        try:
+            with np.load(ROOT / name) as index:
+                return index['ids'].tolist()
+        except (OSError, ValueError, KeyError, BadZipFile):
+            return []
+    available = [r['id'] for r in rows if (IMAGES / r['file']).is_file()]
+    if available and indexed('vision.npz') != available:
+        import vision
+        vision.build()
+    if indexed('semantic.npz') != [r['id'] for r in rows]:
+        import semantic
+        if (semantic.DIR / 'model_quantized.onnx').is_file():
+            semantic.build()
+    return ok
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--templates", action="store_true")
+    parser.add_argument("--sync", action="store_true", help="Restore missing entries and update search indexes")
     args = parser.parse_args()
+    if vars(args).pop('sync'):
+        if args.verify or args.templates or args.limit:
+            parser.error('--sync cannot be combined with --verify, --templates or --limit')
+        raise SystemExit(0 if sync(args.workers) else 1)
     raise SystemExit(0 if restore(**vars(args)) else 1)

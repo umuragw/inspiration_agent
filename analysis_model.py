@@ -13,7 +13,7 @@ ALIASES = {
     "unet": "u-net|unet|u型网络|u形网络|unet3d|unet2d|swinunet",
     "resnet": "resnet|resnet18|resnet34|resnet50|resnet101|resnet152",
     "residual": "residual|resblock|残差|shortcut|basicblock|bottleneck",
-    "segmentation": "segmentation|segment|segformer|deeplab|分割|seg|maskrcnn|unet|swinunet|mask2former",
+    "segmentation": "segmentation|segment|segformer|deeplab|分割|seg|maskrcnn|mask2former",
     "detection": "目标检测|物体检测|detection|detector|detr|fasterrcnn|yolo|detect|fcos",
     "attention": "attention|attn|注意力|multiheadattention|selfattention|crossattention|mha",
     "crossattention": "crossattention|cross-attention|交叉注意力|crossattn",
@@ -48,11 +48,40 @@ ALIASES = {
     "pooling": "pool|maxpool2d|avgpool2d|pooling|池化",
     "linear": "linear|fc|全连接",
     "upsample": "upsample|上采样|convtranspose2d|upsampling",
+    "domainadaptation": "域自适应|域适应|领域自适应|domainadaptation|uda",
+    "alignment": "对齐|alignment|align|aligned",
+    "pseudo": "伪标签|pseudolabel|pseudolabeling",
+    "teacher": "教师|teacher",
+    "student": "学生|student",
+    "adversarial": "对抗|adversarial|gan",
+    "classification": "分类|classification|classifier",
+    "multiscale": "多尺度|multiscale",
+    "parallel": "并行|多分支|双分支|parallel|multibranch|dualbranch",
+    "iteration": "迭代|循环|iteration|iterative|loop|repeat",
+    "condition": "判断|条件分支|阈值|threshold|decision|branching",
+    "preprocess": "预处理|preprocessing|preprocess",
+    "filtering": "筛选|过滤|filtering|filter",
+    "evaluation": "评估|评价|evaluation|evaluate",
+    "refine": "优化|精炼|refine|refinement|optimization",
+    "prediction": "预测|prediction|predict",
+    "inference": "推理阶段|inference",
+    "pretraining": "预训练|pretrain|pretraining",
+    "finetuning": "微调|finetune|finetuning",
+    "superresolution": "超分辨率|超分辨|superresolution",
+    "enhancement": "图像增强|enhancement|lowlight",
+    "translation": "机器翻译|translation",
+    "generation": "生成任务|generation|generative",
+    "tracking": "跟踪|tracking",
+    "recognition": "识别|recognition",
     "downsample": "downsample|下采样|downsampling",
 }
 STOP = set("""the for and are from our this with using that their into model models module modules network networks neural learning deep image images method based class self forward torch import def return super init none batch size input output data function encoderlayer layer layers true false relu channels in_channels out_channels init batchnorm2d all can has have via new was more than use used such these which also fig figure training features feature architecture framework approach paper proposed different only each after before between through section where task tasks performance results both other first two its without out one set here standard high state over while same end""".split())
 STOP.update("net res block blocks name none here which each when few but may design show results method methods effectively well datasets input output target provide can state through performance previous recent use applied learns between especially existing under perform architecture proposed develop tasks shows paper improve achieves presents without both under across low high based improve effective approach algorithm learning study accuracy conference".split())
 GROUPS = {key: val.split("|") for key, val in ALIASES.items()}
+
+
+COMPOUNDS = {v.replace('-', ''): name for name, aliases in GROUPS.items() for v in aliases
+             if v.isascii() and len(v) >= 7}
 
 
 def terms(text):
@@ -68,6 +97,10 @@ def terms(text):
         tokens.add("forecasting")
     if "point cloud" in lower:
         tokens.add("pointcloud")
+    for a,b in zip(words,words[1:]):
+        pair=(a+b).lower().replace('-', '').replace('_', '')
+        if pair in COMPOUNDS:
+            tokens.add(COMPOUNDS[pair])
     return {s for s in tokens if len(s) >= 3 and s not in STOP}
 
 
@@ -150,8 +183,16 @@ def analyze(source):
     return dict(nodes=nodes,edges=edges,note=note or "未找到直接连接。")
 
 
+def matches(row, venue, pattern, period):
+    if (venue and row['venue'] != venue) or (pattern and row['pattern'] != pattern):
+        return False
+    year = row.get('year')
+    return period is None or isinstance(year, int) and period[0] <= year <= period[1]
+
+
 class Search:
-    def __init__(self, rows, labels=None):
+    def __init__(self, rows, labels=None, positions=None):
+        self.positions = positions or {}
         self.docs = []
         counts = Counter()
         for item in rows:
@@ -161,7 +202,7 @@ class Search:
             counts.update(title | ocr)
         self.idf = {k: log((len(rows)+1)/(v+1))+1 for k,v in counts.items()}
 
-    def search(self, source, graph, venue="", pattern="", limit=6, floor=.32):
+    def search(self, source, graph, venue="", pattern="", limit=6, floor=.32, period=None):
         query = terms(source[:50000])
         main = terms(source[:1600] + " " + " ".join(graph['nodes']))
         node_terms = {n: terms(n) for n in graph["nodes"]}
@@ -171,7 +212,7 @@ class Search:
             return self.idf.get(t, 1) * (1.35 if t in main else 1) * (1.25 if t in GROUPS else 1)
         ranked = []
         for row, title, ocr in self.docs:
-            if venue and row['venue'] != venue or pattern and row['pattern'] != pattern:
+            if not matches(row, venue, pattern, period):
                 continue
             hits = (query | main) & title
             extra = ((query | main) & ocr) - hits
@@ -180,8 +221,6 @@ class Search:
             score = (sum(weight(t) for t in hits) + .55 * sum(weight(t) for t in extra)) / (len(title)+4)**.23
             shared = [n for n, keys in node_terms.items() if keys & (title | ocr)]
             score *= 1 + .12 * min(len(shared), 5)
-            if row['pattern'] == 'architecture':
-                score *= 1.18
             reasons = []
             if shared:
                 reasons.append("对应输入模块 " + "、".join(shared[:4]))

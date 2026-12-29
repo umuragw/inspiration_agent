@@ -1,79 +1,15 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Inspiration Agent · 论文结构图工作台</title>
-<link rel="stylesheet" href="/static/style.css"><script defer src="/static/main.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inspiration Agent · 论文配图检索</title>
+<link rel="stylesheet" href="/static/style.css?v=board-3">
+<script type="module" src="/static/main.js?v=board-3"></script>
 </head>
 <body>
-<header><div class="wrap nav"><div class="brand"><svg width="33" height="33" viewBox="0 0 34 34" fill="none" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#18584b"/><path d="M8 17h9V9h8M17 17v8h8" stroke="#b8f6cc" stroke-width="2"/><g fill="white"><rect x="5" y="14" width="7" height="7" rx="2"/><rect x="22" y="6" width="7" height="7" rx="2"/><rect x="22" y="21" width="7" height="7" rx="2"/></g></svg>Inspiration Agent</div><div class="online">本地素材库　{{ "{:,}".format(total) }} 张</div></div></header>
-<main class="wrap">
-<section id="searchView">
-<div class="intro"><h1>按参考图生成论文插图</h1><p>资料决定模块和连线。选一张检索结果或上传一张参考图作为样式来源，预览并导出一页可编辑 PPTX。</p></div>
-<form id="query">
-<div class="choices">
-<fieldset><legend>图类型</legend><div class="segments">
-<label><input type="radio" name="pattern" value="architecture" checked><span>模型结构图</span></label>
-<label><input type="radio" name="pattern" value="framework"><span>方法框架图</span></label>
-<label><input type="radio" name="pattern" value="pipeline"><span>流程图</span></label>
-</div></fieldset>
-<fieldset><legend>资料来源</legend><div class="segments">
-<label><input type="radio" name="mode" value="code" checked><span>上传代码</span></label>
-<label><input type="radio" name="mode" value="document"><span>上传文档</span></label>
-<label><input type="radio" name="mode" value="text"><span>粘贴文本</span></label>
-</div></fieldset>
+<div id="app" data-config='{{ dict(total=total,years=years,venues=venues,plaintext=plaintext,demo=demo,revision=revision,service=service,demoRevision=demo_revision)|tojson }}'>
+  <noscript>请启用 JavaScript 以使用论文配图检索。</noscript>
 </div>
-<div class="inputs">
-<label class="upload" id="drop"><input type="file" id="file" name="file" required>
-<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>
-<strong id="fileName"></strong><small id="fileHint"></small></label>
-<textarea id="text" name="text" hidden disabled required placeholder="粘贴代码、论文方法段落或模型关键词…&#10;例如：Swin Transformer 医学图像分割，编码器和解码器之间有跳跃连接" aria-label="粘贴文本"></textarea>
-</div>
-<div class="local"><label>重绘图号（可选） <input id="figure" name="figure" size="10" maxlength="24" placeholder="如 2 或 3(b)"></label><small>留空按方法或代码绘制。指定图号时依据正文说明重绘，不读取原图作为参考。</small></div>
-<div class="refBox">
-<label id="refDrop" class="upload"><input type="file" id="refFile" accept="image/png,image/jpeg,image/webp">
-<img id="refThumb" alt="参考图预览" hidden><strong id="refName">上传参考图（可选）</strong><small>点击、拖入或粘贴 PNG、JPG、WebP。留空则从图库检索。</small></label>
-<button type="button" id="clearRef" hidden>移除</button></div>
-<div class="local"><label><input name="deep" type="checkbox" id="deep" value="1"> 深度分析</label><small>默认在本机分析。启用后，生成时会自动发送所选参考图的缩略图，请选择支持图片输入的模型。</small></div>
-<div id="credentials" hidden>
-<p class="notice">仅填写已配置的第三方服务专用密钥。成功获取模型后在此浏览器保留密钥 24 小时，可随时清除。深度检索发送资料摘录，首次生成时向所选服务发送绘图方案、相关方法摘录、区域标签、样式参数和所选图库图片或上传截图的缩略图，两步均可能计费。{% if plaintext %}<strong>当前为明文 HTTP，密钥和资料可能被截获。请勿提交敏感内容。</strong>{% endif %}</p>
-<div class="local">
-<input type="password" id="apiKey" name="api_key" aria-label="API Key" placeholder="API Key" autocomplete="off" spellcheck="false" disabled>
-<button id="fetchModels" type="button" disabled>获取模型</button>
-<select id="model" name="model" aria-label="选择解析模型" disabled><option value="">请选择解析模型</option></select>
-<button type="button" class="link" id="forgetKey" hidden>清除密钥</button>
-</div><small id="modelStatus" role="status"></small>
-</div>
-<div class="actions"><button class="link" id="example" type="button" data-paper="{{ demo }}">{{ "试用 "+demo if demo else "试用示例" }}</button><button class="link" type="reset">清空</button><span class="grow"></span><button class="primary" id="submit">检索参考图　→</button></div>
-</form>
-<div id="parseMeter" class="meter" hidden></div>
-<div id="message" role="status"></div>
-<div class="bar"><h2 id="heading">浏览素材</h2><span class="grow"></span>
-<select id="venue" aria-label="素材来源"><option value="">全部来源</option>{% for v in venues %}<option value="{{v}}">{{v|upper}}</option>{% endfor %}</select>
-</div>
-<div id="pick" hidden><label id="switchRef">改用自己的参考图<input type="file" id="refAfter" accept="image/png,image/jpeg,image/webp" hidden></label><strong id="picked"></strong><span class="grow"></span><button class="primary" disabled id="generate">生成单页 PPT　→</button><div id="buildMeter" class="meter" hidden></div></div>
-<div id="progress" role="status"></div>
-<div id="cards"></div>
-<div id="pages"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
-</section>
-<dialog id="zoom"><button id="close">关闭</button><img id="big" alt="原图"></dialog>
-<section id="preview" hidden>
-<div class="bar"><button id="back">← 返回候选</button><h2 id="previewTitle">单页预览</h2><span class="grow"></span><a class="download" id="download">导出可编辑 PPTX</a></div>
-<div id="previewMeter" class="meter" hidden></div>
-<div class="comparison" id="comparison">
-  <section class="referencePane">
-    <div class="compareBar"><strong>所选参考图</strong><button id="zoomRef" class="link">放大</button></div>
-    <img id="compareImage" alt="所选参考图">
-    <div id="compareCaption"></div>
-  </section>
-  <section><div class="compareBar"><strong>生成结果</strong><button class="link" id="toggleCompare" aria-expanded="true">只看生成结果</button></div>
-    <div id="sheet"></div><div id="compareStats"></div>
-  </section>
-</div>
-<p id="unused" role="status"></p>
-<div class="bar"><h2>模块来源</h2><small>选中的参考图可反复取用。同一来源可以变色、调整宽度或更换，连线由资料决定。点击缩略图核对原图。</small></div>
-<div id="origins"></div>
-</section>
-<footer>Inspiration Agent　 /　 素材检索与排版在本机完成　 ·　 参考图版权归原作者及出版方所有</footer>
-</main>
-</body></html>
+</body>
+</html>

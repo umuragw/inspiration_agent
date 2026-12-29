@@ -12,3 +12,5 @@ Thumbs.db
 models/
 library/*.npz
 library/templates/*.pptx
+node_modules/
+.pnpm-store/

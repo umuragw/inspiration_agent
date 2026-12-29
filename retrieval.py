@@ -3,10 +3,10 @@ import ast
 import re
 
 from progress import report
-from diagram import code_details
+import textwrap
 import language
 import semantic
-import vision
+from ranking import FOCUS, rank
 from analysis_model import GROUPS, analyze, terms, trace_forward
 
 METHOD=r"architecture|framework|method|pipeline|overview|module|design|提出|架构|流程|模块|模型结构|方法"
@@ -32,16 +32,32 @@ def target_number(value):
     return n+('('+letter.lower()+')' if letter else '')
 
 
-def body_text(text,pdf=False):
+def body_text(text,pdf=False,figure=''):
     """Keep prose, excluding caption paragraphs and nearby short PDF diagram labels."""
     out=[]
+    # If the figure is specified, stop at the preceding prose boundary even
+    # for long vector labels, and skip wrapped caption lines conservatively.
+    number=figure.split('(')[0]
+    target=re.compile(r'^\s*'+FIG+re.escape(number)+r'(?!\d|[.-]\d)',re.I) if number else None
+    wrapped=False
     for line in text.splitlines():
         if CAPTION.match(line):
+            if target and target.match(line):
+                if pdf:
+                    while out and not re.search(r'[。！？!?]\s*$|[a-z]\.\s*$|'+FIG+r'\d',out[-1],re.I):
+                        out.pop()
+                wrapped=bool(pdf and len(line.strip())>=40 and not re.search(r'[。.!?！？]\s*$',line))
+                continue
             if pdf:
                 # Vector figures often serialize as many short tokens preceding a caption.
                 while out and len(out[-1].strip())<36 and not re.search(r'[。.!?！？]|'+FIG+r'\d',out[-1],re.I):
                     out.pop()
             continue
+        if wrapped:
+            if not line.strip() or re.search(FIG+r'\d',line,re.I):wrapped=False
+            else:
+                wrapped=not re.search(r'[。.!?！？]\s*$',line) and len(line.strip())>=40
+                continue
         out.append(line)
     return '\n'.join(out)
 
@@ -76,18 +92,20 @@ def prose_flow(source):
     return list(dict.fromkeys(name for pair in edges for name in pair)),edges
 
 
-def pick_evidence(source,limit=11):
+def pick_evidence(source,limit=11,pattern='architecture'):
     # Score paragraphs from every section, including late method and appendix details.
     clean=re.sub(r'[ \t]+',' ',source)
     chunks=[clean[i:i+810] for i in range(0,len(clean),760)]
     if len(chunks)<=limit:return clean
+    prompt = FOCUS[pattern][1]
+    important = terms(prompt)
     def priority(c):
-        return min(6,len(re.findall(NOVEL,c,re.I)))*2+min(10,len(re.findall(METHOD,c,re.I)))+len(terms(c)&set(GROUPS))
+        return min(6,len(re.findall(NOVEL,c,re.I)))*2+min(10,len(re.findall(METHOD,c,re.I)))+len(terms(c)&set(GROUPS))+2*len(terms(c)&important)
     scores=[priority(c) for c in chunks]
     if (semantic.DIR/'model_quantized.onnx').exists():
         prompts=semantic.embed(['作者的主要创新、贡献和方法与以往技术有哪些区别',
                                 'architecture and functions of proposed modules and their connections',
-                                'the components of the framework and the data flow between stages'])
+                                prompt])
         # Every paragraph contributes to the choice of evidence, even beyond page 24.
         for start in range(0,len(chunks),64):
             report(28 + 10*start/len(chunks), f"筛选方法与创新证据 · {start}/{len(chunks)} 段")
@@ -136,12 +154,71 @@ def source_checker(source):
     return present
 
 
+def code_details(source, names):
+    """Only use declarations belonging to the owner of the traced forward."""
+    try:
+        tree = ast.parse(textwrap.dedent(source))
+    except (ValueError, SyntaxError, RecursionError):
+        return {}
+    methods = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == 'forward']
+    if not methods:
+        return {}
+    method = methods[-1]
+    owner = next((c for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and method in c.body), None)
+    info = {n: {} for n in names}
+
+    def attr(node):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == 'self':
+            return node.attr
+
+    def operator(call):
+        return ast.unparse(call.func).split('.')[-1]
+
+    def parameters(call):
+        values = [ast.unparse(x) for x in [*call.args, *call.keywords]]
+        return ', '.join(v for v in values if re.fullmatch(r'[\w=., ()+-]{1,32}', v))[:160]
+
+    if owner:
+        for init in owner.body:
+            if not isinstance(init, ast.FunctionDef) or init.name != '__init__':
+                continue
+            for s in init.body:
+                if not isinstance(s, (ast.Assign, ast.AnnAssign)) or not isinstance(s.value, ast.Call):
+                    continue
+                target = attr(s.targets[0] if isinstance(s, ast.Assign) else s.target)
+                if target not in info:
+                    continue
+                op = operator(s.value)
+                info[target].update(op=op, params=parameters(s.value))
+                if op == 'Sequential' and all(isinstance(x, ast.Call) for x in s.value.args):
+                    info[target]['layers'] = [dict(name=operator(x), params=parameters(x)) for x in s.value.args]
+                    info[target]['params'] = ''
+    for s in method.body:
+        if isinstance(s, ast.Assign) and isinstance(s.value, ast.Call) and isinstance(s.targets[0], ast.Name):
+            name = attr(s.value.func)
+            if name in info:
+                info[name]['out'] = s.targets[0].id
+    for call in ast.walk(method):
+        if isinstance(call, ast.Call) and attr(call.func) in info:
+            details = info[attr(call.func)]
+            details['inputs'] = [n.id for arg in call.args for n in ast.walk(arg) if isinstance(n,ast.Name)]
+            if len(call.args)==1 and isinstance(call.args[0],ast.Call):
+                expr = ast.unparse(call.args[0])
+                if re.fullmatch(r'(?:torch\.)?(?:cat|concat|stack)\(\[[\w, ]+\](?:, (?:dim=)?-?\d+)?\)',expr):
+                    details['merge'] = expr
+            args = [ast.unparse(x) for x in [*call.args, *call.keywords]]
+            if args and all(re.fullmatch(r'[\w=.+* ]{1,24}', a) for a in args):
+                info[attr(call.func)]['args'] = args
+    return dict(title=owner.name if owner else '', modules=info)
+
+
 def extract(source,deep,pattern='architecture',api_key='',model='',figure=''):
-    report(28, "筛选全文证据")
+    pattern = pattern or 'architecture'
+    report(28, '筛选'+FOCUS[pattern][0]+'证据')
     target=scope(source,figure)
-    evidence=pick_evidence(source,20 if figure else 28 if deep else 11)
-    if figure:evidence='目标图号 '+figure+'，仅绘制以下正文对应的部分。\n'+target+'\n补充上下文\n'+evidence
-    report(39, "识别模块与数据依赖")
+    evidence=pick_evidence(source,20 if figure else 28 if deep else 11,pattern)
+    if figure:evidence='目标图号 '+figure+'，重点检索以下正文对应的方法。\n'+target+'\n补充上下文\n'+evidence
+    report(39, '识别'+FOCUS[pattern][0])
     graph=analyze(target)
     if not deep and not graph['nodes'] and 'forward' not in source and len(target)<400000:
         nodes,edges=prose_flow(target)
@@ -206,7 +283,7 @@ def extract(source,deep,pattern='architecture',api_key='',model='',figure=''):
             if caption and present(caption):
                 graph['transfers'].append(dict(pair=pair,label=caption))
     if inferred:
-        graph['note']='模型从资料归纳的依赖，需核对。' if graph['edges'] else '没有可靠的直接连接证据，预览不补画连线。'
+        graph['note']='模型从资料归纳的依赖，需核对。' if graph['edges'] else '没有可靠的直接连接证据。'
     graph['functions']={}
     for name in graph['nodes']:
         keys=terms(name)
@@ -215,106 +292,17 @@ def extract(source,deep,pattern='architecture',api_key='',model='',figure=''):
     lines=re.split(r'(?<=[。！？])|(?<=\. )|\n',evidence)
     def evidence_for(pattern):
         return next((clean_value(s) for s in lines if len(s)>18 and re.search(pattern,s,re.I)),'')
-    if deep and 'code' not in graph:
-        # Allow the visual pass to recover omitted operators from a short verbatim
-        # method excerpt. Use only text already selected for the first request.
-        for name,fact in graph['facts'].items():
-            if fact.get('steps'):continue
-            candidates=[line for line in lines if name in line and len(line)>len(name)+14]
-            proof=fact.get('evidence','')
-            if candidates:
-                line=max(candidates,key=lambda line:(bool(proof and proof[:28] in line),bool(re.search(METHOD,line,re.I)),min(len(line),320)))
-                start=max(0,line.index(name)-64)
-                fact['excerpt']=clean_value(line[start:],350)
-            elif proof and name in proof:fact['excerpt']=proof
     graph.update(task=clean_value(obj.get('task'),100),innovation=(clean_value(obj.get('innovation')) or evidence_for(NOVEL)) if re.search(NOVEL,source,re.I) else '',
                  method=clean_value(obj.get('method')) or evidence_for(METHOD),
                  evidence=evidence_for(NOVEL) or evidence_for(METHOD),
                  reader='深度分析 · '+model if obj else '静态分析与原文摘录')
-    if deep:
-        report(80,'拟定单页构图、主干与创新模块')
-        focal=obj.get('focus',[])
-        direction=obj.get('direction')
-        graph['brief']=dict(
-            prompt=clean_value(obj.get('slide_prompt'),1800) or
-                '以输入资料为准绘制16:9单页图。突出'+graph['task']+'。'+language.FOCUS[graph['pattern']]+
-                '按真实数据流排列主干，并行分支对齐，跳连外绕，突出'+graph['innovation']+'。复用参考形状，保留变量，检查缩印可读性。',
-            direction=direction if direction in ('horizontal','vertical') else 'auto',
-            focus=[n for n in graph['nodes'] if isinstance(focal,list) and n in focal][:3])
     return graph,evidence
 
 
-def retrieve(searcher,source,pattern,venue,deep,api_key='',model='',review=None,figure=''):
+def retrieve(searcher,source,pattern,venue,deep,api_key='',model='',review=None,figure='',period=None):
     graph,evidence=extract(source,deep,pattern,api_key,model,figure)
     if review is not None:
         from paper_demo import apply_review
         report(80,'比对 PDF 原文与本机示例标注')
         apply_review(graph,source,review)
-    functions=' '.join(graph['functions'].values())
-    focus=' '.join([graph['task'],graph['innovation'],graph['method'],functions])
-    phrases=[s for s in [evidence[:500],focus[:530],functions[:400],graph['method']] if s.strip()]
-    report(82, "匹配论文语义与视觉布局")
-    sem=semantic.compare(phrases)
-    _,_,info=vision.load()
-    graph.update(semantic=bool(sem))
-    q=' '.join([evidence[:850],focus,evidence])
-    report(89, "比较网络拓扑与图中文字")
-    pool=searcher.search(q,graph,venue,pattern,limit=200,floor=0)
-    lexical={r['id']:r for r in pool}
-    names=terms(q[:2600]) & set(GROUPS)
-    # A shared encoder is weak evidence when the downstream tasks differ.
-    denoise=bool(re.search(r'图像去噪|图像降噪|image (?:guided )?denoising',graph['task']+' '+source[:550],re.I))
-    # Exclude an identifiable source paper even if it also exists in the gallery.
-    identifiers=set(re.findall(r'arxiv\s*[:/]\s*(\d{4}\.\d{4,5})',source[:4000],re.I))
-    scored=[]
-    for row,title,ocr in searcher.docs:
-        if (pattern and row['pattern']!=pattern) or (venue and row['venue']!=venue):continue
-        if any(code in row.get('paper','') for code in identifiers):continue
-        key=row['id']
-        meta=info.get(key,{})
-        topo=vision.graph_match(graph,meta)
-        sim=sem.get(key,0)
-        lex=lexical.get(key,{})
-        relevance=0
-        if denoise:
-            name=row['title']
-            if re.search(r'image (?:guided )?denoising|图像去噪',name,re.I):
-                relevance=.85
-            elif re.search(r'image restoration|图像恢复|图像复原',name,re.I):
-                relevance=.64
-            elif re.search(r'image (?:super.resolution|deblurring)|low.light image|image enhancement',name,re.I):
-                relevance=.40
-            elif 'infrared' in names and 'infrared' in title and re.search(r'image|imaging|fusion',name,re.I):
-                relevance=.25
-        if not relevance and not lex and sim<.49:continue
-        coverage=len(names & (title|ocr))/max(1,len(names))
-        score=.38*lex.get('relative',0)+.36*max(0,sim)+.13*coverage
-        if topo is not None:score+=.13*topo
-        reasons=[r for r in lex.get('reasons',[]) if not deep or not r.startswith('对应输入模块')][:2]
-        if relevance:
-            score+=relevance
-            reasons.insert(0,{.85:'同任务 · 图像去噪',.64:'相关任务 · 图像恢复',
-                              .40:'相关任务 · 图像增强与重建',.25:'同模态 · 红外'}[relevance])
-        if sim>.31:reasons.append('语义相似度 %.2f'%sim)
-        if meta:
-            reasons.append('%s布局，检测到 %s 个区域、%s 条疑似连接'%(meta['layout'],len(meta['boxes']),len(meta['links'])))
-        if topo is not None:reasons.append('拓扑相似度 %.2f'%topo)
-        scored.append((score,dict(row,reasons=reasons)))
-    scored.sort(key=lambda pair:-pair[0])
-    ranked=[r for s,r in scored if s>=.4*scored[0][0]]
-    if not graph['nodes']:
-        return graph,ranked[:6]
-    # Every selectable figure must have at least one verified reusable region.
-    from slides import regions, IMAGES
-    ready=[]
-    for i,row in enumerate(ranked[:30]):
-        report(90+6*i/min(30,len(ranked)),f'核对候选图可复用区域 · 已确认 {len(ready)} 张')
-        try:
-            parts=regions(IMAGES/row['file'])
-        except (OSError,ValueError):
-            continue
-        if parts:
-            ready.append(dict(row,reasons=row['reasons']+[f'{len(parts)} 个可复用区域']))
-        if len(ready)==6:
-            break
-    return graph,ready
+    return graph, rank(searcher,source,graph,evidence,pattern,venue,period)
